@@ -1,0 +1,5 @@
+/cos/build/
+/coss/build/
+*.apk
+*.jks
+*.keystore
