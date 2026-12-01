@@ -4,8 +4,8 @@ cos 和 coss 是两款原生 Android AI 角色扮演聊天应用。你可以为�
 
 | 应用 | 包名 | 版本 | 玩法 |
 |---|---|---|---|
-| `cos` | `com.cos.chat` | 4.7（versionCode 38） | 与一个角色进行一对一聊天 |
-| `coss` | `com.coss.group` | 4.5（versionCode 36） | 与多个角色在同一存档里群聊，可逐轮发言、切换台前模式或用 `@名字` 点名 |
+| `cos` | `com.cos.chat` | 4.8（versionCode 39） | 与一个角色进行一对一聊天 |
+| `coss` | `com.coss.group` | 4.6（versionCode 37） | 与多个角色在同一存档里群聊，可逐轮发言、切换台前模式或用 `@名字` 点名 |
 
 两款应用都支持在本机保存多份聊天存档、导入和导出日记，以及切换深色模式。聊天和日记生成时，应用会将所需的对话上下文发给你配置的模型服务。
 
@@ -27,13 +27,14 @@ cos/
 ├── res/                          # 图标 + 主题
 │   ├── mipmap-*/ic_launcher.png
 │   └── values/{strings,styles}.xml
-└── src/com/cos/chat/MainActivity.java     # 全部逻辑（约 2800 行）
+└── src/com/cos/chat/MainActivity.java     # 单人聊天界面与存档逻辑
 
 coss/
 ├── AndroidManifest.xml
 ├── res/
-└── src/com/coss/group/MainActivity.java   # 全部逻辑（约 3000 行）
+└── src/com/coss/group/MainActivity.java   # 群聊界面与存档逻辑
 
+common/src/com/cos/common/         # API、角色卡、日记与文本处理
 build.sh                          # 构建脚本
 ```
 
@@ -75,6 +76,20 @@ bash build.sh coss
 | `key` / `base` / `model` | API 配置 |
 
 **日记的原则**：存储是唯一可信来源，内存里的 `diaries` 只是缓存。所有改动都走「读最新 → 改 → 整表写回」，切换存档时不能拿内存快照回写（会抹掉后台刚写好的那篇）。
+
+## cos 4.8 / coss 4.6 更新内容
+
+### 两款应用
+
+- 日记请求绑定发起时的存档。清空聊天、清空日记或删除该存档时，未完成的写作会取消。自动日记成功保存后才扣减累计轮数。
+- 文件选择结果会核对发起时的存档。界面重建后会恢复文件选择目标，以及最多 32,000 字符的聊天草稿。
+- 可填写带查询参数的 API 地址或完整的 `/chat/completions` 地址。聊天兼容流式 SSE 和普通 JSON 回复，连接提前中断时会提示重试。
+- 支持批量 JSON 角色卡和带 BOM 的 UTF-16 文件。日记 TXT 导入导出保留心情和多段正文，群聊日记同时保留作者。旧版纯文本日记里以日期或大括号开头的正文也能导入。
+
+### coss 4.6
+
+- 新增或导入重名角色时会生成不同的名字。点名优先匹配消息中第一个提及的位置，遇到相同前缀时匹配更完整的名字。
+- 关闭临时客串后，台前模式只把现有角色和旁白识别为发言人。
 
 ## cos 4.7 / coss 4.5 更新内容
 

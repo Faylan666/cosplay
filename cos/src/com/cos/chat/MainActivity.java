@@ -27,12 +27,14 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
+import com.cos.common.CardFiles;
+import com.cos.common.ChatApi;
+import com.cos.common.DiaryReply;
+import com.cos.common.DiaryText;
+import com.cos.common.TextFiles;
+
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -102,6 +104,8 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT_DIARY = 1004;
     /** 当前要导入的分层：world / scene。 */
     private String pendingLayer = "scene";
+    private String pendingDocumentId;
+    private int pendingDocumentRequest;
 
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -112,18 +116,19 @@ public class MainActivity extends Activity {
     private ImageButton sendBtn;
     private TextView    titleView;
     private View        typingRow;
+    private View        previewRow;
 
     /** 每次请求只带最近这么多条历史（存档仍保存全量）。 */
     private static final int HIST_WINDOW = 24;
 
     private final List<JSONObject> history = new ArrayList<>();
-    private final Object chatConnectionLock = new Object();
-    private HttpURLConnection activeConn;
-    private volatile boolean sending = false;
+    private ChatApi.Request chatRequest;
+    private ChatApi.Request diaryRequest;
+    private String diaryTarget;
+    private boolean sending = false;
     /** 请求/界面代次。切换或删除存档、主动中断时使旧回调失效。 */
-    private volatile int requestGeneration = 0;
+    private int requestGeneration = 0;
     /** 写日记是否正在运行（自动与手动共用，防止并发覆盖存档）。 */
-    private volatile boolean diaryBusy = false;
 
     // ---- 多存档：每个存档 = 一个人设 + 它自己的聊天记录 ----
     private JSONArray saveSlots = new JSONArray();
@@ -138,10 +143,16 @@ public class MainActivity extends Activity {
         migrateLayers();
         migrateMe();
         buildUi();
+        if (b != null) {
+            pendingDocumentId = b.getString("documentId");
+            pendingDocumentRequest = b.getInt("documentRequest");
+            pendingLayer = b.getString("documentLayer", "scene");
+            if (slotId(activeSlot).equals(b.getString("draftId"))) input.setText(b.getString("draft", ""));
+        }
         loadHistory();
-        loadDiaries();
+
         renderHistory();
-        if (getKey().isEmpty()) {
+        if (b == null && getKey().isEmpty()) {
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 showSettings();
@@ -172,13 +183,13 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             saveSlots.put(legacy);
             activeSlot = 0;
-            persistSlots();
-            // 旧聊天记录迁移到新 key
+            SharedPreferences.Editor edit = prefs.edit()
+                    .putString("slots", saveSlots.toString()).putInt("activeSlot", activeSlot);
             String oldHistory = prefs.getString("history", "");
-            if (!TextUtils.isEmpty(oldHistory)) {
-                prefs.edit().putString("history_" + DEFAULT_SLOT_ID, oldHistory)
-                            .remove("history").apply();
+            if (!TextUtils.isEmpty(oldHistory) && !prefs.contains("history_" + DEFAULT_SLOT_ID)) {
+                edit.putString("history_" + DEFAULT_SLOT_ID, oldHistory).remove("history");
             }
+            edit.apply();
         }
         if (activeSlot < 0 || activeSlot >= saveSlots.length()) activeSlot = 0;
     }
@@ -284,11 +295,11 @@ public class MainActivity extends Activity {
         input.setHintTextColor(C_HINT);
         input.setTextColor(C_TEXT_MAIN);
         input.setTextSize(15);
-        input.setMaxLines(5);
         input.setMinLines(1);
         input.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setMaxLines(5);
         input.setBackground(makeRound(C_INPUT_BG, dp(18), 0));
         input.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0,
@@ -299,6 +310,7 @@ public class MainActivity extends Activity {
         sendBtn = new ImageButton(this);
         sendBtn.setBackground(makeRound(C_PRIMARY, dp(20), 0));
         sendBtn.setImageDrawable(new SendIcon(isDarkMode() ? 0xFF1A1819 : 0xFFFFFFFF));
+        sendBtn.setContentDescription("发送消息");
         sendBtn.setOnClickListener(v -> onSend());
         inputBar.addView(sendBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -377,7 +389,14 @@ public class MainActivity extends Activity {
 
     // ================= 消息渲染 =================
 
+    private void removePreview() {
+        if (previewRow != null) msgContainer.removeView(previewRow);
+        previewRow = null;
+    }
+
     private void renderHistory() {
+        removePreview();
+        removeTyping();
         msgContainer.removeAllViews();
         if (history.isEmpty()) {
             TextView tv = new TextView(this);
@@ -428,7 +447,7 @@ public class MainActivity extends Activity {
         // 非主角的客串角色，显示名字
         String mainName = slotName(activeSlot);
         boolean isGuest = !mine && !TextUtils.isEmpty(name)
-                && !name.equals(mainName) && !"默认".equals(mainName);
+                && !name.equals(mainName);
         if (isGuest) {
             TextView nm = new TextView(this);
             nm.setText(name);
@@ -476,23 +495,25 @@ public class MainActivity extends Activity {
      *   【其他人】xxx    -> char（显示名字）
      * 如果全文没有标签，整段当作主角发言。
      */
-    private void commitAnswer(String answer) {
+    private void commitAnswer(String rawAnswer) {
+        String answer = rawAnswer.trim();
         String mainName = slotName(activeSlot);
         java.util.List<String[]> segs = splitSegments(answer, mainName);
 
         if (segs.isEmpty()) {
             // 无标签：整段作为主角发言
-            addMessage("char", "", answer.trim());
-        } else {
-            for (String[] seg : segs) {
-                String kind = seg[0], nm = seg[1], body = seg[2];
-                addMessage(kind, nm, body);
-            }
+            addMessage("char", "", answer);
+            renderOne("char", "", answer);
+            return;
         }
-        renderHistory();
+
+        for (String[] seg : segs) {
+            String kind = seg[0], name = seg[1], body = seg[2];
+            addMessage(kind, name, body);
+            renderOne(kind, name, body);
+        }
     }
 
-    /** 把带标签的文本拆成 [{kind,name,content}] 。 */
     /** 把带标签的文本拆成 [{kind,name,content}]。按标签位置切，同行多标签也能拆。 */
     private java.util.List<String[]> splitSegments(String raw, String mainName) {
         java.util.List<String[]> out = new java.util.ArrayList<>();
@@ -506,7 +527,7 @@ public class MainActivity extends Activity {
             int c = raw.indexOf('\u3011', o);
             if (c < 0) break;
             String inner = raw.substring(o + 1, c);
-            if (inner.length() <= 12 && inner.indexOf('\n') < 0) {
+            if (!inner.trim().isEmpty() && (inner.length() <= 12 || inner.trim().equals(mainName)) && inner.indexOf('\n') < 0) {
                 tags.add(new int[]{o, c + 1});
                 i = c + 1;
             } else {
@@ -531,38 +552,11 @@ public class MainActivity extends Activity {
         }
         return out;
     }
-    private void addBubble(String text, boolean isAi) {
-        if (text == null) return;
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(3), 0, dp(3));
-
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(15);
-        tv.setTextColor(isAi ? C_TEXT_MAIN : Color.WHITE);
-        tv.setLineSpacing(dp(2), 1f);
-        tv.setTextIsSelectable(true);
-        tv.setBackground(makeRound(isAi ? C_BG_CARD : C_PRIMARY, dp(14),
-                isAi ? C_BORDER : 0));
-        tv.setPadding(dp(13), dp(10), dp(13), dp(10));
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tv.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.78f));
-
-        if (isAi) {
-            lp.setMarginEnd(dp(40));
-            row.addView(tv, lp);
-            row.setGravity(Gravity.START);
-            row.setTag("ai");
-        } else {
-            lp.setMarginStart(dp(40));
-            row.addView(tv, lp);
-            row.setGravity(Gravity.END);
-            row.setTag("user");
-        }
-        msgContainer.addView(row);
+    private TextView addBubble(String text) {
+        renderOne("char", "", text);
+        LinearLayout row = (LinearLayout) msgContainer.getChildAt(msgContainer.getChildCount() - 1);
+        LinearLayout wrap = (LinearLayout) row.getChildAt(0);
+        return (TextView) wrap.getChildAt(wrap.getChildCount() - 1);
     }
 
     private void makeTypingRow() {
@@ -581,7 +575,7 @@ public class MainActivity extends Activity {
     }
 
     private void scrollToBottom() {
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        scroll.post(() -> scroll.scrollTo(0, Math.max(0, msgContainer.getHeight() - scroll.getHeight())));
     }
 
     private void removeTyping() {
@@ -624,25 +618,30 @@ public class MainActivity extends Activity {
 
     private void onSend() {
         if (sending) { toast("上一条还在回复中…"); return; }
-        String t = input.getText().toString().trim();
-        if (t.isEmpty()) return;
+        String text = input.getText().toString().trim();
+        if (text.isEmpty()) return;
         if (getKey().isEmpty()) { showSettings(); return; }
 
         input.setText("");
-        final int generation = ++requestGeneration;
-        addMessage("user", t);
-        addBubble(t, false);
-        scrollToBottom();
-        removeTyping();
+        int generation = ++requestGeneration;
+        int slotIndex = activeSlot;
+        String sid = slotId(slotIndex);
+        if (history.isEmpty()) msgContainer.removeAllViews();
+        addMessage("user", text);
+        renderOne("user", "", text);
         makeTypingRow();
         scrollToBottom();
-
-        sending = true;
-        final int slotIndex = activeSlot;
-        final String sid = slotId(slotIndex);
-        int from = Math.max(0, history.size() - HIST_WINDOW);
-        List<JSONObject> recentHistory = new ArrayList<>(history.subList(from, history.size()));
-        new Thread(() -> streamCompletion(recentHistory, slotIndex, sid, generation)).start();
+        try {
+            JSONObject body = buildChatBody(slotIndex);
+            ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
+            chatRequest = request;
+            sending = true;
+            new Thread(() -> streamCompletion(request, body, generation, slotIndex, sid)).start();
+        } catch (Exception e) {
+            removeTyping();
+            addBubble("⚠️ " + e.getMessage());
+            scrollToBottom();
+        }
     }
 
     private void addMessage(String role, String content) {
@@ -794,220 +793,135 @@ public class MainActivity extends Activity {
         return level == SANITIZE_AGGRESSIVE && ticDensity(original) >= 0.6;
     }
 
-    private void streamCompletion(List<JSONObject> recentHistory, int slotIndex, String sid, int generation) {
-        HttpURLConnection conn = null;
-        try {
-            if (generation != requestGeneration) return;
-            JSONObject body = new JSONObject();
-            body.put("model", getModel());
-            body.put("stream", true);
-            body.put("temperature", 0.8);
+    private JSONObject buildChatBody(int slotIndex) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("model", getModel());
+        body.put("stream", true);
+        body.put("temperature", 0.8);
 
-            JSONArray msgs = new JSONArray();
-            JSONObject slot = slot(slotIndex);
-            String persona = slot == null ? "" : slot.optString("persona", "");
-            if (TextUtils.isEmpty(persona)) persona = DEF_PERSONA;
-            if (!persona.isEmpty()) {
-                JSONObject sys = new JSONObject();
-                sys.put("role", "system");
-                // 层次：世界观（常量）-> 场景（此刻）-> 人设（角色）-> 记忆
-                StringBuilder sysBuf = new StringBuilder();
-                String world = getWorld(slotIndex);
-                if (!TextUtils.isEmpty(world)) {
-                    sysBuf.append("\u3010\u4e16\u754c\u89c2\u3011\n").append(world).append("\n\n");
-                }
-                String scene = getScene(slotIndex);
-                if (!TextUtils.isEmpty(scene)) {
-                    sysBuf.append("\u3010\u573a\u666f\u3011\n").append(scene).append("\n\n");
-                }
-                sysBuf.append(buildMeBlock(slotIndex));
-                sysBuf.append(persona);
-                String memBlock = buildMemoryBlock(slotIndex);
-                if (!TextUtils.isEmpty(memBlock)) sysBuf.append("\n\n").append(memBlock);
-                // 输出格式约定：旁白 / 主角 / 客串角色
-                sysBuf.append("\n\n【输出格式】\n");
-                sysBuf.append("你要输出 0~3 段，每段以标签开头，另起一行写内容：\n");
-                sysBuf.append("【旁白】—— 环境、时间、动作、氛围的简短描写，不属于任何角色。可选。\n");
-                sysBuf.append("【你的角色名】—— 你本人的台词与动作。\n");
-                if (prefs.getBoolean("guestEnabled", true)) {
-                    sysBuf.append("【场景中其他人的名字】—— 如果场景里其他人物在场且应该说话，可以让它们出场，但不要抢你的戏。\n");
-                }
-                sysBuf.append("规则：\n");
-                sysBuf.append("1. 不要用 markdown，不要用引号包裹整段。\n");
-                sysBuf.append("2. 旁白通常 1~2 句，不必每轮都写。\n");
-                sysBuf.append("3. 主角台词占主体，客串角色通常不超过一个。\n");
-                sysBuf.append("4. 每句话都带着此刻的细节：刚才发生了什么、手里正拿着什么、外面什么天色。\n");
-                sysBuf.append("   句子贴着眼前的具体处境走，自然就不会空转。\n");
-                sysBuf.append("5. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
-                sys.put("content", sysBuf.toString());
-                msgs.put(sys);
+        JSONArray msgs = new JSONArray();
+        JSONObject slot = slot(slotIndex);
+        String persona = slot == null ? "" : slot.optString("persona", "");
+        if (TextUtils.isEmpty(persona)) persona = DEF_PERSONA;
+        if (!persona.isEmpty()) {
+            JSONObject sys = new JSONObject();
+            sys.put("role", "system");
+            // 层次：世界观（常量）-> 场景（此刻）-> 人设（角色）-> 记忆
+            StringBuilder sysBuf = new StringBuilder();
+            String world = getWorld(slotIndex);
+            if (!TextUtils.isEmpty(world)) {
+                sysBuf.append("\u3010\u4e16\u754c\u89c2\u3011\n").append(world).append("\n\n");
             }
-            String mainName = slotName(slotIndex);
+            String scene = getScene(slotIndex);
+            if (!TextUtils.isEmpty(scene)) {
+                sysBuf.append("\u3010\u573a\u666f\u3011\n").append(scene).append("\n\n");
+            }
+            sysBuf.append(buildMeBlock(slotIndex));
+            sysBuf.append(persona);
+            String memBlock = buildMemoryBlock(slotIndex);
+            if (!TextUtils.isEmpty(memBlock)) sysBuf.append("\n\n").append(memBlock);
+            // 输出格式约定：旁白 / 主角 / 客串角色
+            sysBuf.append("\n\n【输出格式】\n");
+            sysBuf.append("你要输出 0~3 段，每段以标签开头，另起一行写内容：\n");
+            sysBuf.append("【旁白】—— 环境、时间、动作、氛围的简短描写，不属于任何角色。可选。\n");
+            sysBuf.append("【你的角色名】—— 你本人的台词与动作。\n");
+            if (prefs.getBoolean("guestEnabled", true)) {
+                sysBuf.append("【场景中其他人的名字】—— 如果场景里其他人物在场且应该说话，可以让它们出场，但不要抢你的戏。\n");
+            }
+            sysBuf.append("规则：\n");
+            sysBuf.append("1. 不要用 markdown，不要用引号包裹整段。\n");
+            sysBuf.append("2. 旁白通常 1~2 句，不必每轮都写。\n");
+            sysBuf.append("3. 主角台词占主体，客串角色通常不超过一个。\n");
+            sysBuf.append("4. 每句话都带着此刻的细节：刚才发生了什么、手里正拿着什么、外面什么天色。\n");
+            sysBuf.append("   句子贴着眼前的具体处境走，自然就不会空转。\n");
+            sysBuf.append("5. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
+            sys.put("content", sysBuf.toString());
+            msgs.put(sys);
+        }
+        String mainName = slotName(slotIndex);
+        // 只发送最近 HIST_WINDOW 条（存档仍保存全量），切断“照抄自己前几轮”的闭环
+        int fromIdx = Math.max(0, history.size() - HIST_WINDOW);
+        for (int hi = fromIdx; hi < history.size(); hi++) {
+            JSONObject h = history.get(hi);
+            String who = h.optString("who", "");
+            if (TextUtils.isEmpty(who)) {
+                who = "assistant".equals(h.optString("role", "")) ? "char" : "user";
+            }
+            String nm = h.optString("name", "");
+            // 只净化发给模型的副本：口癖整句剔掉，让模型照着自己写得好句子往下接
             final int sanLevel = sanitizeLevel();
-            for (JSONObject h : recentHistory) {
-                String who = h.optString("who", "");
-                if (TextUtils.isEmpty(who)) {
-                    who = "assistant".equals(h.optString("role", "")) ? "char" : "user";
-                }
-                String nm = h.optString("name", "");
-                final boolean isUser = "user".equals(who);
-                String body0 = h.optString("content", "");
-                if (!isUser) {
-                    if (dropWholeTurn(body0, sanLevel)) continue;
-                    body0 = sanitizeForContext(body0, sanLevel);
-                    if (TextUtils.isEmpty(body0)) continue;
-                }
-                JSONObject m = new JSONObject();
-                if ("user".equals(who)) {
-                    m.put("role", "user");
-                    m.put("content", "\u6211\uff1a" + body0);
-                } else if ("narrator".equals(who)) {
-                    // 旁白归入 assistant，带标签以便模型学习格式
-                    m.put("role", "assistant");
-                    m.put("content", "\u3010\u65c1\u767d\u3011" + body0);
-                } else {
-                    m.put("role", "assistant");
-                    String prefix = (TextUtils.isEmpty(nm) || nm.equals(mainName))
-                            ? "\u3010" + mainName + "\u3011"
-                            : "\u3010" + nm + "\u3011";
-                    m.put("content", prefix + body0);
-                }
-                msgs.put(m);
+            final boolean isUser = "user".equals(who);
+            String original = ChatApi.string(h, "content");
+            String body0 = isUser ? original : sanitizeForContext(original, sanLevel);
+            if (!isUser) {
+                if (TextUtils.isEmpty(body0)) continue;
+                // 密集档：这条本来就几乎全是口癖，整条不发，别让模型照着学
+                if (dropWholeTurn(h.optString("content", ""), sanLevel)) continue;
+            } else if (TextUtils.isEmpty(body0)) {
+                // 用户的发言永远不丢：丢了上下文就断了，宁可原样发
+                body0 = h.optString("content", "");
             }
-            body.put("messages", msgs);
-
-            String endpoint = getBase().replaceAll("/+$", "") + "/chat/completions";
-            conn = (HttpURLConnection) new URL(endpoint).openConnection();
-            if (!registerChatConnection(conn, generation)) return;
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(180000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Authorization", "Bearer " + getKey());
-            conn.setRequestProperty("Accept", "text/event-stream");
-
-            byte[] payload = body.toString().getBytes("UTF-8");
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload);
+            JSONObject m = new JSONObject();
+            if ("user".equals(who)) {
+                m.put("role", "user");
+                m.put("content", "\u6211\uff1a" + body0);
+            } else if ("narrator".equals(who)) {
+                // 旁白归入 assistant，带标签以便模型学习格式
+                m.put("role", "assistant");
+                m.put("content", "\u3010\u65c1\u767d\u3011" + body0);
+            } else {
+                m.put("role", "assistant");
+                String prefix = (TextUtils.isEmpty(nm) || nm.equals(mainName))
+                        ? "\u3010" + mainName + "\u3011"
+                        : "\u3010" + nm + "\u3011";
+                m.put("content", prefix + body0);
             }
+            msgs.put(m);
+        }
+        body.put("messages", msgs);
+        return body;
+    }
 
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                String err = readAll(conn.getErrorStream());
-                final String msg = "HTTP " + code + (err.isEmpty() ? "" : "\n" + err);
-                ui.post(() -> {
-                    if (!isCurrent(generation, slotIndex)) return;
-                    removeTyping();
-                    addBubble("⚠️ " + msg, true);
-                    scrollToBottom();
-                    sending = false;
-                });
-                return;
-            }
-
-            final StringBuilder acc = new StringBuilder();
-            BufferedReader br = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), "UTF-8"));
-            String line;
-            boolean first = true;
-            while ((line = br.readLine()) != null) {
-                if (!line.startsWith("data:")) continue;
-                String data = line.substring(5).trim();
-                if (data.isEmpty()) continue;
-                if ("[DONE]".equals(data)) break;
-                try {
-                    JSONObject chunk = new JSONObject(data);
-                    JSONArray choices = chunk.optJSONArray("choices");
-                    if (choices == null || choices.length() == 0) continue;
-                    JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
-                    if (delta == null) continue;
-                    // org.json 的 optString 会把 JSON null 转成字符串 "null"
-                    if (delta.isNull("content")) continue;
-                    Object cv = delta.opt("content");
-                    if (!(cv instanceof String)) continue;
-                    String piece = (String) cv;
-                    if (piece.isEmpty()) continue;
-                    acc.append(piece);
-                    final String snap = acc.toString();
-                    if (first) {
-                        first = false;
-                        ui.post(() -> {
-                            if (!isCurrent(generation, slotIndex)) return;
-                            removeTyping();
-                            addBubble(snap, true);
-                            scrollToBottom();
-                        });
-                    } else {
-                        ui.post(() -> {
-                            if (!isCurrent(generation, slotIndex)) return;
-                            updateLastBubble(snap);
-                            scrollToBottom();
-                        });
-                    }
-                } catch (Exception ignored) { }
-            }
-            br.close();
-
-            final String answer = acc.toString().trim();
-            ui.post(() -> {
+    private void streamCompletion(ChatApi.Request request, JSONObject body, int generation,
+                                  int slotIndex, String sid) {
+        final TextView[] preview = {null};
+        try {
+            String answer = request.execute(body, text -> ui.post(() -> {
                 if (!isCurrent(generation, slotIndex)) return;
                 removeTyping();
+                if (previewRow == null) {
+                    preview[0] = addBubble(text);
+                    previewRow = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
+                } else {
+                    preview[0].setText(text);
+                }
+                scrollToBottom();
+            }));
+            ui.post(() -> {
+                if (!isCurrent(generation, slotIndex)) return;
+                chatRequest = null;
                 sending = false;
+                removeTyping();
+                removePreview();
                 if (answer.isEmpty()) {
-                    renderHistory();
-                    addBubble("⚠️ 模型没有返回内容", true);
+                    addBubble("⚠️ 模型没有返回内容");
                 } else {
                     commitAnswer(answer);
-                    maybeAutoDiary(slotIndex, sid, generation);
+                    maybeAutoDiary(slotIndex, sid);
                 }
                 scrollToBottom();
             });
-
-        } catch (final Exception e) {
+        } catch (Exception e) {
             ui.post(() -> {
                 if (!isCurrent(generation, slotIndex)) return;
-                removeTyping();
-                renderHistory();
-                addBubble("⚠️ 网络错误：" + e.getMessage(), true);
-                scrollToBottom();
+                chatRequest = null;
                 sending = false;
+                removeTyping();
+                removePreview();
+                addBubble("⚠️ 请求失败：" + e.getMessage());
+                scrollToBottom();
             });
-        } finally {
-            if (conn != null) finishChatConnection(conn);
         }
-    }
-
-    /** 流式更新最后一条 AI 气泡。用 tag 标记，避免依赖布局重力判断。 */
-    private void updateLastBubble(String text) {
-        int n = msgContainer.getChildCount();
-        for (int i = n - 1; i >= 0; i--) {
-            View row = msgContainer.getChildAt(i);
-            if (row instanceof LinearLayout && "ai".equals(row.getTag())) {
-                LinearLayout ll = (LinearLayout) row;
-                if (ll.getChildCount() == 0) continue;
-                View child = ll.getChildAt(0);
-                if (child instanceof TextView) {
-                    ((TextView) child).setText(text);
-                    android.util.Log.i("COSSTREAM", "len=" + text.length());
-                    return;
-                }
-            }
-        }
-        android.util.Log.w("COSSTREAM", "MISS len=" + text.length());
-    }
-
-
-    private static String readAll(InputStream in) {
-        if (in == null) return "";
-        try {
-            BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String l;
-            while ((l = br.readLine()) != null) sb.append(l).append('\n');
-            br.close();
-            return sb.toString().trim();
-        } catch (Exception e) { return ""; }
     }
 
     // ================= 存档 =================
@@ -1015,9 +929,7 @@ public class MainActivity extends Activity {
     private void saveHistory() {
         try {
             JSONArray arr = new JSONArray();
-            synchronized (history) {
-                for (JSONObject o : history) arr.put(o);
-            }
+            for (JSONObject o : history) arr.put(o);
             prefs.edit().putString("history_" + slotId(activeSlot), arr.toString()).apply();
         } catch (Exception ignored) { }
     }
@@ -1028,33 +940,14 @@ public class MainActivity extends Activity {
             String s = prefs.getString("history_" + slotId(activeSlot), "");
             if (TextUtils.isEmpty(s)) return;
             JSONArray arr = new JSONArray(s);
-            for (int i = 0; i < arr.length(); i++) history.add(arr.getJSONObject(i));
-        } catch (Exception ignored) { }
-    }
-
-    // ---- 日记（跟随存档） ----
-
-    private final List<Diary> diaries = new ArrayList<>();
-
-    private void loadDiaries() {
-        diaries.clear();
-        try {
-            String s = prefs.getString("diary_" + slotId(activeSlot), "");
-            if (TextUtils.isEmpty(s)) return;
-            JSONArray arr = new JSONArray(s);
             for (int i = 0; i < arr.length(); i++) {
-                diaries.add(Diary.from(arr.getJSONObject(i)));
+                JSONObject entry = arr.optJSONObject(i);
+                if (entry != null) history.add(entry);
             }
         } catch (Exception ignored) { }
     }
 
-    private void saveDiaries() {
-        try {
-            JSONArray arr = new JSONArray();
-            for (Diary d : diaries) arr.put(d.toJson());
-            prefs.edit().putString("diary_" + slotId(activeSlot), arr.toString()).apply();
-        } catch (Exception ignored) { }
-    }
+    // ---- 日记（跟随存档） ----
 
     private static String today() {
         return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
@@ -1067,74 +960,90 @@ public class MainActivity extends Activity {
                 && !isFinishing() && !isDestroyed();
     }
 
-    /** 达到间隔就自动写一篇日记（绑定触发它的存档）。 */
-    private void maybeAutoDiary(int slotIndex, String sid, int generation) {
+    private void maybeAutoDiary(int slotIndex, String sid) {
         if (!prefs.getBoolean("autoDiary", true)) return;
+        String counter = "sinceDiary_" + sid;
         int every = prefs.getInt("diaryEvery", 6);
-        int cnt = prefs.getInt("sinceDiary_" + sid, 0) + 1;
-        if (cnt < every) {
-            prefs.edit().putInt("sinceDiary_" + sid, cnt).apply();
-            return;
-        }
-        if (!startDiary()) {
-            prefs.edit().putInt("sinceDiary_" + sid, cnt).apply();
-            return;
-        }
-        prefs.edit().putInt("sinceDiary_" + sid, 0).apply();
-        new Thread(() -> runDiary(slotIndex, sid, generation)).start();
+        int count = prefs.getInt(counter, 0) + 1;
+        prefs.edit().putInt(counter, count).apply();
+        if (count >= every && diaryRequest == null) startDiary(slotIndex, every);
     }
 
-    private boolean startDiary() {
-        if (diaryBusy) return false;
-        diaryBusy = true;
-        return true;
-    }
-
-    private void runDiary(int slotIndex, String sid, int generation) {
+    private void startDiary(int slotIndex, int interval) {
+        String sid = slotId(slotIndex);
+        int total = history.size();
         try {
-            writeDiary(slotIndex, sid, generation);
-        } catch (final Exception e) {
-            ui.post(() -> {
-                if (isDestroyed() || !slotIdUsed(sid)) return;
-                int every = prefs.getInt("diaryEvery", 6);
-                String counter = "sinceDiary_" + sid;
-                int rounds = Math.max(prefs.getInt(counter, 0), every - 1);
-                prefs.edit().putInt(counter, rounds).apply();
-                if (isCurrent(generation, slotIndex)) {
-                    toast("写日记失败：" + e.getMessage() + "，下次再试");
+            JSONObject body = buildDiaryBody(slotIndex);
+            if (body == null) {
+                if (interval > 0) prefs.edit().putInt("sinceDiary_" + sid, 0).apply();
+                else toast("没有新的聊天内容可写");
+                return;
+            }
+            ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
+            diaryRequest = request;
+            diaryTarget = sid;
+            if (interval == 0) toast("正在写日记…");
+            new Thread(() -> {
+                try {
+                    DiaryReply reply = DiaryReply.parse(request.execute(body, null));
+                    ui.post(() -> finishDiary(request, sid, total, interval, reply, null));
+                } catch (Exception e) {
+                    ui.post(() -> finishDiary(request, sid, total, interval, null, e));
                 }
-            });
-        } finally {
-            ui.post(() -> diaryBusy = false);
+            }).start();
+        } catch (Exception e) {
+            toast("写日记失败：" + e.getMessage());
         }
     }
 
-    /** 让指定存档的角色以第一人称写一篇日记。 */
-    private void writeDiary(int slotIndex, String sid, int generation) throws Exception {
+    private void finishDiary(ChatApi.Request request, String sid, int total, int interval,
+                             DiaryReply reply, Exception error) {
+        if (diaryRequest != request || isFinishing() || isDestroyed()) return;
+        diaryRequest = null;
+        diaryTarget = null;
+        boolean visible = sid.equals(slotId(activeSlot));
+        if (error != null) {
+            if (visible) toast("写日记失败：" + error.getMessage());
+            return;
+        }
+
+        Diary d = new Diary();
+        d.date = today();
+        d.time = nowTime();
+        d.content = reply.content;
+        d.mood = reply.mood;
+        List<Diary> saved = readDiaries(sid);
+        saved.add(d);
+        SharedPreferences.Editor edit = prefs.edit().putInt("diaryAnchor_" + sid, total);
+        if (interval > 0) {
+            String counter = "sinceDiary_" + sid;
+            edit.putInt(counter, Math.max(0, prefs.getInt(counter, 0) - interval));
+        }
+        writeDiaries(sid, saved, edit);
+        if (visible) toast("写好了日记（共 " + saved.size() + " 篇）");
+    }
+
+    private JSONObject buildDiaryBody(int slotIndex) throws Exception {
+        final String sid = slotId(slotIndex);
         final int span = prefs.getInt("diarySpan", 20);
         StringBuilder ctx = new StringBuilder();
-        int totalMsgs = 0;
-        String hs = prefs.getString("history_" + sid, "");
-        if (!TextUtils.isEmpty(hs)) {
-            try {
-                JSONArray arr = new JSONArray(hs);
-                totalMsgs = arr.length();
-                // 从「上次写日记的位置」往后取，只消化新发生的事；
-                // 上限 span 条，防止长期没写时一次塞进太多内容。
-                int anchor = prefs.getInt("diaryAnchor_" + sid, 0);
-                if (anchor < 0 || anchor > totalMsgs) anchor = 0;
-                int from = Math.max(anchor, Math.max(0, totalMsgs - span));
-                for (int i = from; i < totalMsgs; i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    String role = o.optString("role", "");
-                    String c = o.optString("content", "");
-                    // 日记是第一人称，必须让模型分清：角色自己=我，用户=对方
-                    ctx.append("user".equals(role) ? "对方" : "我").append("：").append(c).append("\n");
-                }
-            } catch (Exception ignored) { }
+        int anchor = prefs.getInt("diaryAnchor_" + sid, 0);
+        if (anchor < 0 || anchor > history.size()) anchor = 0;
+        int from = Math.max(anchor, history.size() - Math.max(1, span));
+        String mainName = slotName(slotIndex);
+        for (int i = from; i < history.size(); i++) {
+            JSONObject entry = history.get(i);
+            String content = ChatApi.string(entry, "content");
+            if (content.trim().isEmpty()) continue;
+            String who = ChatApi.string(entry, "who");
+            String name = ChatApi.string(entry, "name");
+            String speaker = "我";
+            if ("user".equals(who) || "user".equals(ChatApi.string(entry, "role"))) speaker = "对方";
+            else if ("narrator".equals(who)) speaker = "旁白";
+            else if (!name.isEmpty() && !name.equals(mainName)) speaker = name;
+            ctx.append(speaker).append("：").append(content).append('\n');
         }
-        if (ctx.length() == 0) return;
+        if (ctx.length() == 0) return null;
 
         JSONObject slot = slot(slotIndex);
         String persona = slot == null ? "" : slot.optString("persona", "");
@@ -1186,38 +1095,7 @@ public class MainActivity extends Activity {
         msgs.put(u);
         body.put("messages", msgs);
 
-        String raw = requestOnce(body);
-        if (TextUtils.isEmpty(raw)) throw new Exception("模型没有返回内容");
-
-        String mood = "";
-        int mi = raw.lastIndexOf("<心情：");
-        if (mi < 0) mi = raw.lastIndexOf("<心情:");
-        if (mi >= 0) {
-            int me = raw.indexOf(">", mi);
-            if (me > mi) {
-                mood = raw.substring(mi + 4, me).replace("：", "").replace(":", "").trim();
-                raw = raw.substring(0, mi).trim();
-            }
-        }
-
-        Diary d = new Diary();
-        d.date = today();
-        d.time = nowTime();
-        d.content = raw.trim();
-        if (d.content.isEmpty()) throw new Exception("模型没有返回日记正文");
-        d.mood = mood;
-        final int writtenThrough = totalMsgs;
-        ui.post(() -> {
-            if (isDestroyed() || !slotIdUsed(sid)) return;
-            // 和导入、删除等界面操作在同一线程更新，避免读取相同旧列表后相互覆盖。
-            List<Diary> saved = readDiaries(sid);
-            saved.add(d);
-            writeDiaries(sid, saved);
-            prefs.edit().putInt("diaryAnchor_" + sid, writtenThrough).apply();
-            if (isCurrent(generation, slotIndex)) {
-                toast("写好了日记（共 " + saved.size() + " 篇）");
-            }
-        });
+        return body;
     }
 
     private List<Diary> readDiaries(String sid) {
@@ -1235,87 +1113,32 @@ public class MainActivity extends Activity {
     }
 
     private void writeDiaries(String sid, List<Diary> list) {
+        writeDiaries(sid, list, prefs.edit());
+    }
+
+    private void writeDiaries(String sid, List<Diary> list, SharedPreferences.Editor edit) {
         JSONArray arr = new JSONArray();
-        for (Diary d : list) arr.put(d.toJson());
-        prefs.edit().putString("diary_" + sid, arr.toString()).apply();
+        for (Diary diary : list) arr.put(diary.toJson());
+        edit.putString("diary_" + sid, arr.toString()).apply();
     }
 
-    /** 非流式单次请求。 */
-    private String requestOnce(JSONObject body) throws Exception {
-        String endpoint = getBase().replaceAll("/+$", "") + "/chat/completions";
-        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-        // 不要写进 activeConn：那是「聊天流」的中断句柄，
-        // 写日记的请求覆盖它会让返回键断错连接、聊天流反而继续跑。
-        String all;
-        try {
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(120000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Authorization", "Bearer " + getKey());
-            byte[] payload = body.toString().getBytes("UTF-8");
-            try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                String err = readAll(conn.getErrorStream());
-                if (err.length() > 120) err = err.substring(0, 120) + "…";
-                // 抛出去让调用方走「失败提示 + 计次补偿」；返回空串会让 401/429 完全静默
-                throw new Exception("HTTP " + code + (err.isEmpty() ? "" : " " + err));
-            }
-            all = readAll(conn.getInputStream());
-        } finally {
-            conn.disconnect();
+    private List<JSONObject> diaryExportEntries(String id) {
+        List<JSONObject> entries = new ArrayList<>();
+        for (Diary diary : readDiaries(id)) {
+            if (!diary.content.trim().isEmpty()) entries.add(diary.toJson());
         }
-        try {
-            JSONObject o = new JSONObject(all);
-            JSONArray ch = o.optJSONArray("choices");
-            if (ch == null || ch.length() == 0) return "";
-            JSONObject msg = ch.getJSONObject(0).optJSONObject("message");
-            if (msg == null || msg.isNull("content")) return "";
-            Object mv = msg.opt("content");
-            return (mv instanceof String) ? ((String) mv).trim() : "";
-        } catch (Exception e) { return ""; }
+        return entries;
     }
 
-    /** 把当前存档的日记拼成 txt 文本：日期时间 / 心情 / 正文，空行分段。 */
-    private String buildDiaryExportText() {
-        // 从存储读最新：内存 diaries 在自动/手动写日记后不会刷新，直接用会漏掉刚写的
-        List<Diary> latest = readDiaries(slotId(activeSlot));
-        StringBuilder sb = new StringBuilder();
-        for (Diary d : latest) {
-            if (d == null || TextUtils.isEmpty(d.content)) continue;
-            sb.append(d.date);
-            if (!TextUtils.isEmpty(d.time)) sb.append(' ').append(d.time);
-            if (!TextUtils.isEmpty(d.mood)) sb.append(" · <心情：").append(d.mood).append('>');
-            sb.append('\n').append(d.content).append("\n\n");
-        }
-        return sb.toString().trim();
-    }
-
-    /** 当前存档实际可导出的篇数（与 buildDiaryExportText 的过滤条件一致）。 */
-    private int countExportEntries() {
-        int n = 0;
-        for (Diary d : readDiaries(slotId(activeSlot))) {
-            if (d != null && !TextUtils.isEmpty(d.content)) n++;
-        }
-        return n;
-    }
-
-    /** 弹出「导出日记」并交给系统文件选择器，用户自己选保存路径。 */
     private void exportDiaries() {
-        String text = buildDiaryExportText();
-        if (TextUtils.isEmpty(text)) { toast("本存档还没有日记"); return; }
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("text/plain");
-        String base = slotName(activeSlot).replaceAll("[/\\:*?\"<>|]", "_");
-        i.putExtra(Intent.EXTRA_TITLE, base + "_日记.txt");
-        try {
-            startActivityForResult(i, REQ_EXPORT_DIARY);
-        } catch (Exception e) {
-            toast("没有可用的文件选择器");
-        }
+        String id = slotId(activeSlot);
+        if (diaryExportEntries(id).isEmpty()) { toast("本存档还没有日记"); return; }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        String name = slotName(activeSlot).replaceAll("[/\\\\:*?\"<>|]", "_");
+        intent.putExtra(Intent.EXTRA_TITLE, name + "_日记.txt");
+        launchDocument(intent, REQ_EXPORT_DIARY, id);
     }
 
     /** 日记面板。 */
@@ -1361,7 +1184,6 @@ public class MainActivity extends Activity {
     }
 
     private void viewDiaries() {
-        // 从存储读最新：内存 diaries 不会在自动/手动写日记后刷新
         List<Diary> latest = readDiaries(slotId(activeSlot));
         if (latest.isEmpty()) { toast("本存档还没有日记"); return; }
         final List<Diary> rev = new ArrayList<>();
@@ -1453,41 +1275,33 @@ public class MainActivity extends Activity {
                     }
                     cur.remove(at);
                     writeDiaries(slotId(activeSlot), cur);
-                    diaries.clear();
-                    diaries.addAll(cur);      // 内存同步，避免后续操作拿到旧数据
+
+                         // 内存同步，避免后续操作拿到旧数据
                     toast("已删除");
                 })
                 .show();
     }
 
     private void manualDiary() {
+        if (getKey().isEmpty()) { showSettings(); return; }
         if (sending) { toast("还在回复中…"); return; }
-        if (!startDiary()) { toast("正在写日记…"); return; }
-        final int slotIndex = activeSlot;
-        final String sid = slotId(slotIndex);
-        final int generation = requestGeneration;
-        toast("正在写…");
-        new Thread(() -> runDiary(slotIndex, sid, generation)).start();
+        if (diaryRequest != null) { toast("正在写日记…"); return; }
+        startDiary(activeSlot, 0);
     }
 
     private void clearDiaries() {
-        if (diaryBusy) { toast("正在写日记，稍后再清空"); return; }
         newDialog()
                 .setTitle("清空本存档的日记？")
                 .setMessage("只影响当前存档，其它存档不受影响。清空后角色会失去这些回忆。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
-                    // 弹框这几秒里可能刚好触发了一次写日记，落笔前再确认一次
-                    if (diaryBusy) { toast("正在写日记，稍后再清空"); return; }
-                    // 直接清存储，再同步内存；不走 diaries.clear()+saveDiaries()，
-                    // 避免把启动后的旧快照写回、或与正在进行的写日记任务相互覆盖。
+                    cancelDiary(slotId(activeSlot));
                     writeDiaries(slotId(activeSlot), new ArrayList<Diary>());
-                    diaries.clear();
+
                     toast("已清空");
                 })
                 .show();
     }
-
 
     // ---- 「我」：玩家身份卡，只提供背景，不参与发言 ----
     // 「我」跟存档走：me_name_<slotId> / me_persona_<slotId>
@@ -1647,21 +1461,15 @@ public class MainActivity extends Activity {
         activeSlot = idx;
         persistSlots();
         loadHistory();
-        loadDiaries();
+
         refreshTitle();
         renderHistory();
         scrollToBottom();
         toast("已切换到「" + slotName(activeSlot) + "」");
     }
 
-    /** 新建一个空存档，直接跳到它。 */
-    /** 生成未被占用的存档 id：同一毫秒内连续新建（批量导入人设）也不会撞。 */
     private String newSlotId() {
-        String base = "s" + System.currentTimeMillis();
-        String id = base;
-        int k = 1;
-        while (slotIdUsed(id)) id = base + "_" + (k++);
-        return id;
+        return "s" + java.util.UUID.randomUUID().toString();
     }
 
     private boolean slotIdUsed(String id) {
@@ -1695,26 +1503,25 @@ public class MainActivity extends Activity {
     }
 
     private void deleteSlot(int idx) {
+        if (idx < 0 || idx >= saveSlots.length()) return;
         if (saveSlots.length() <= 1) { toast("至少保留一个存档"); return; }
         String sid = slotId(idx);
-        // 只有删到「当前存档或它前面的存档」才会让在途回复失去归属（下标会变）；
-        // 删后面的存档不该打断当前对话，否则半截回复会被静默丢弃。
-        if (idx <= activeSlot) {
-            cancelChat();
-        }
+        cancelDiary(sid);
+        boolean refresh = idx <= activeSlot;
+        if (refresh) cancelChat();
         saveSlots.remove(idx);
-        prefs.edit().remove("history_" + sid).remove("diary_" + sid)
-                .remove("world_" + sid).remove("scene_" + sid)
-                .remove("sinceDiary_" + sid)
-                .remove("diaryAnchor_" + sid)
-                .remove("me_name_" + sid).remove("me_persona_" + sid).apply();
         if (activeSlot >= saveSlots.length()) activeSlot = saveSlots.length() - 1;
         else if (activeSlot > idx) activeSlot--;
-        persistSlots();
-        loadHistory();
-        loadDiaries();
-        refreshTitle();
-        renderHistory();
+        prefs.edit().remove("history_" + sid).remove("diary_" + sid)
+                .remove("world_" + sid).remove("scene_" + sid)
+                .remove("sinceDiary_" + sid).remove("diaryAnchor_" + sid)
+                .remove("me_name_" + sid).remove("me_persona_" + sid)
+                .putString("slots", saveSlots.toString()).putInt("activeSlot", activeSlot).apply();
+        if (refresh) {
+            loadHistory();
+            refreshTitle();
+            renderHistory();
+        }
     }
 
     private void confirmNewChat() {
@@ -1723,18 +1530,15 @@ public class MainActivity extends Activity {
                 .setMessage("当前聊天记录会被清空，确定吗？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
-                    if (diaryBusy) { toast("正在写日记，稍后再清空"); return; }
                     cancelChat();
-                    history.clear();
-                    saveHistory();
                     String sid = slotId(activeSlot);
-                    prefs.edit().remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid).apply();
+                    cancelDiary(sid);
+                    prefs.edit().remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid)
+                            .putString("history_" + sid, "[]").apply();
+                    history.clear();
+                    String greeting = getFirstMes();
+                    if (!TextUtils.isEmpty(greeting)) addMessage("assistant", greeting);
                     renderHistory();
-                    String fm = getFirstMes();
-                    if (!TextUtils.isEmpty(fm)) {
-                        addMessage("assistant", fm);
-                        renderHistory();
-                    }
                 })
                 .show();
     }
@@ -1871,173 +1675,20 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-
     // ================= 日记导入 =================
 
     private void pickDiaryFile() {
-        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-        i.setType("*/*");
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        try {
-            startActivityForResult(Intent.createChooser(i, "\u9009\u62e9\u65e5\u8bb0\u6587\u4ef6"), REQ_PICK_DIARY);
-        } catch (Exception e) {
-            toast("\u6ca1\u6709\u53ef\u7528\u7684\u6587\u4ef6\u9009\u62e9\u5668");
-        }
-    }
-
-    /**
-     * 从文件解析日\u8bb0\u3002支\u6301\uff1a
-     *   1. 本 App 导\u51fa\u7684 JSON 数\u7ec4\uff1a[{"date","time","content","mood"}]
-     *   2. 原\u7248存\u6863\u5bfc\u51fa\u7684 diary \u6570\u7ec4\uff08timestamp/date/time/content\u2026\uff09
-     *   3. 包裹结\u6784\uff1a{"diaries":[...]} 或 {"data":{"diary":[...]}}
-     *   4. \u7eaf\u6587\u672c\uff1a每一\u6bb5\u5f53\u4e00\u7bc7（空行\u5206\u9694）
-     */
-    /**
-     * 按时间戳行切分日记：
-     *   2026-11-09 00:21:21  <心情：踏实，又有点惦记>
-     *   ...正文（可有多个空行段落）...
-     * 时间戳行之前若还有正文，归到上一篇（或单独成篇）。
-     * 返回空表示文件中没有时间戳行。
-     */
-    private static List<Diary> parseDiaryByTimestamp(String text) {
-        List<Diary> out = new ArrayList<>();
-        if (TextUtils.isEmpty(text)) return out;
-        java.util.regex.Pattern p = java.util.regex.Pattern.compile(
-                "^(\\d{4}-\\d{2}-\\d{2})[ T](\\d{2}:\\d{2}:\\d{2})\\s*(.*)$");
-        String[] lines = text.split("\n", -1);
-        Diary cur = null;
-        List<String> body = new ArrayList<>();
-        // 第一个时间戳行之前的内容（文件标题、或一篇没写时间的日记）不能丢
-        List<String> leading = new ArrayList<>();
-        for (String raw : lines) {
-            String ln = raw != null ? raw : "";
-            java.util.regex.Matcher m = p.matcher(ln.trim());
-            if (m.matches()) {
-                if (cur != null) {
-                    cur.content = joinTrim(body);
-                    if (!TextUtils.isEmpty(cur.content)) out.add(cur);
-                } else if (!leading.isEmpty()) {
-                    // 只在确认这份文件是「时间戳格式」时才把开头那段单独成篇；
-                    // 整份都没有时间戳时 out 保持为空，让调用方回退空行分段。
-                    String head = joinTrim(leading);
-                    if (!TextUtils.isEmpty(head)) {
-                        Diary h = new Diary();
-                        h.content = head;
-                        out.add(h);
-                    }
-                    leading.clear();
-                }
-                cur = new Diary();
-                cur.date = m.group(1);
-                cur.time = m.group(2);
-                // 时间戳后可能跟着 · / - / | 等分隔，再是 <心情：xxx>；直接从剩余部分抠
-                String restLine = m.group(3) == null ? "" : m.group(3);
-                java.util.regex.Matcher mm = java.util.regex.Pattern
-                        .compile("<\\s*\\u5fc3\\u60c5\\s*[:\\uff1a]\\s*(.*?)\\s*>")
-                        .matcher(restLine);
-                cur.mood = mm.find() ? mm.group(1).trim() : "";
-                body = new ArrayList<>();
-            } else if (cur != null) {
-                body.add(ln);
-            } else {
-                leading.add(ln);
-            }
-        }
-        if (cur != null) {
-            cur.content = joinTrim(body);
-            if (!TextUtils.isEmpty(cur.content)) out.add(cur);
-        }
-        // 若整份文件都没有时间戳，out 会是空的（cur 始终为 null）
-        return out;
-    }
-
-    private static String joinTrim(List<String> lines) {
-        StringBuilder sb = new StringBuilder();
-        for (String l : lines) sb.append(l).append('\n');
-        // 去掉首尾多余空行，保留段内空行
-        String s = sb.toString();
-        s = s.replaceAll("^\\s*\n", "");
-        s = s.replaceAll("\n\\s*$", "");
-        return s.trim();
+        pickDocument(REQ_PICK_DIARY, slotId(activeSlot), "选择日记文件");
     }
 
     private void importDiaryText(String text) {
         final List<Diary> got = new ArrayList<>();
-        String t = text == null ? "" : text.trim();
-        if (t.isEmpty()) { toast("\u6587\u4ef6\u662f\u7a7a\u7684"); return; }
-
-        if (t.startsWith("{") || t.startsWith("[")) {
-            try {
-                Object root = (t.startsWith("{")) ? new JSONObject(t) : new JSONArray(t);
-                JSONArray arr = null;
-                if (root instanceof JSONArray) {
-                    arr = (JSONArray) root;
-                } else {
-                    JSONObject o = (JSONObject) root;
-                    arr = o.optJSONArray("diaries");
-                    if (arr == null) arr = o.optJSONArray("diary");
-                    if (arr == null) {
-                        JSONObject data = o.optJSONObject("data");
-                        if (data != null) {
-                            arr = data.optJSONArray("diary");
-                            if (arr == null) arr = data.optJSONArray("diaries");
-                        }
-                    }
-                }
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        Object it = arr.opt(i);
-                        if (!(it instanceof JSONObject)) continue;
-                        JSONObject o = (JSONObject) it;
-                        String content = o.optString("content", "");
-                        if (TextUtils.isEmpty(content)) content = o.optString("text", "");
-                        if (TextUtils.isEmpty(content)) continue;
-                        Diary d = new Diary();
-                        d.content = content.trim();
-                        d.date = o.optString("date", "");
-                        d.time = o.optString("time", "");
-                        d.mood = o.optString("mood", "");
-                        // timestamp -> date/time
-                        if (TextUtils.isEmpty(d.date) && o.has("timestamp")) {
-                            String ts = o.optString("timestamp", "");
-                            if (ts.length() >= 10) d.date = ts.substring(0, 10);
-                            if (TextUtils.isEmpty(d.time) && ts.length() >= 19) d.time = ts.substring(11, 19);
-                        }
-                        got.add(d);
-                    }
-                }
-            } catch (Exception e) {
-                // JSON 坏了就按纯文本处理
-            }
+        try {
+            for (JSONObject entry : DiaryText.parse(text)) got.add(Diary.from(entry));
+        } catch (org.json.JSONException e) {
+            toast("日记 JSON 格式无效");
+            return;
         }
-
-        if (got.isEmpty()) {
-            // 纯\u6587\u672c\uff1a按空行\u5206\u6bb5
-            // 纯文本：优先按「2026-11-09 00:21:21  <心情：xxx>」这种时间戳行切分，
-            // 因为一篇日记的正文可能有多个空行段落，按空行切会把一篇拆成好几篇。
-            List<Diary> byTs = parseDiaryByTimestamp(t);
-            if (!byTs.isEmpty()) {
-                got.addAll(byTs);
-            } else {
-                // 没有时间戳行：退回原来的「空行分段」策略
-                String[] parts = t.split("\n\\s*\n");
-                for (String p : parts) {
-                    String v = p.trim();
-                    if (v.isEmpty()) continue;
-                    Diary d = new Diary();
-                    d.content = v;
-                    String first = v.split("\n")[0].trim();
-                    // 支持只有日期（YYYY-MM-DD）的首行
-                    if (first.matches("\\d{4}-\\d{2}-\\d{2}")) {
-                        d.date = first;
-                        d.content = v.substring(v.indexOf(first) + first.length()).trim();
-                        if (d.content.isEmpty()) d.content = v;
-                    }
-                    got.add(d);
-                }
-            }
-        }
-
         if (got.isEmpty()) { toast("\u6ca1\u89e3\u6790\u51fa\u65e5\u8bb0"); return; }
 
         newDialog()
@@ -2046,76 +1697,108 @@ public class MainActivity extends Activity {
                         ? got.get(0).content.substring(0, 200) + "\u2026" : got.get(0).content))
                 .setNegativeButton("\u53d6\u6d88", null)
                 .setNeutralButton("\u8ffd\u52a0\u5230\u73b0\u6709", (d, w) -> {
-                    // 以存储里的最新列表为准合并：内存 diaries 可能是切换存档时的旧快照，
-                    // 直接 addAll+saveDiaries 会把后台刚写好的日记覆盖掉。
                     List<Diary> cur = readDiaries(slotId(activeSlot));
                     cur.addAll(got);
                     writeDiaries(slotId(activeSlot), cur);
-                    diaries.clear();
-                    diaries.addAll(cur);
+
                     toast("\u5df2\u8ffd\u52a0 " + got.size() + " \u7bc7\uff0c\u5171 " + cur.size() + " \u7bc7");
                 })
                 .setPositiveButton("\u66ff\u6362\u5168\u90e8", (d, w) -> {
+                    cancelDiary(slotId(activeSlot));
                     writeDiaries(slotId(activeSlot), got);
-                    diaries.clear();
-                    diaries.addAll(got);
+
                     toast("\u5df2\u66ff\u6362\u4e3a " + got.size() + " \u7bc7\u65e5\u8bb0");
                 })
                 .show();
     }
 
     private void pickCardFile() {
-        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-        i.setType("*/*");
-        i.addCategory(Intent.CATEGORY_OPENABLE);
+        pickDocument(REQ_PICK_CARD, slotId(activeSlot), "选择角色卡或人设文件");
+    }
+
+    private void pickDocument(int request, String id, String label) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("*/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        launchDocument(Intent.createChooser(intent, label), request, id);
+    }
+
+    private void launchDocument(Intent intent, int request, String id) {
+        pendingDocumentId = id;
+        pendingDocumentRequest = request;
         try {
-            startActivityForResult(Intent.createChooser(i, "选择人设 JSON 文件"), REQ_PICK_CARD);
+            startActivityForResult(intent, request);
         } catch (Exception e) {
+            pendingDocumentId = null;
+            pendingDocumentRequest = 0;
             toast("没有可用的文件选择器");
         }
     }
 
-    /** 把当前存档日记文本写入用户指定的 URI；写失败只 toast，不动存档。 */
-    private void writeDiaryExport(Uri uri) {
-        if (uri == null) return;
-        String text = buildDiaryExportText();
-        if (TextUtils.isEmpty(text)) { toast("没有可导出的内容"); return; }
-        // try-with-resources：即使 write/flush 抛异常也会关闭流
-        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
-            if (os == null) { toast("无法打开文件"); return; }
-            os.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            os.flush();
-            toast("已导出 " + countExportEntries() + " 篇日记");
-        } catch (Exception e) {
-            toast("导出失败：" + e.getMessage());
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("documentId", pendingDocumentId);
+        state.putInt("documentRequest", pendingDocumentRequest);
+        state.putString("documentLayer", pendingLayer);
+        if (input.length() <= 32000) {
+            state.putString("draftId", slotId(activeSlot));
+            state.putString("draft", input.getText().toString());
         }
     }
 
+    private void writeDiaryExport(Uri uri, String id) {
+        List<JSONObject> entries = diaryExportEntries(id);
+        if (entries.isEmpty()) { toast("没有可导出的内容"); return; }
+        new Thread(() -> {
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new java.io.IOException("无法打开文件");
+                out.write(DiaryText.export(entries).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                ui.post(() -> { if (!isDestroyed()) toast("导出失败：" + e.getMessage()); });
+                return;
+            }
+            ui.post(() -> { if (!isDestroyed()) toast("已导出 " + entries.size() + " 篇日记"); });
+        }).start();
+    }
+
     @Override
-    protected void onActivityResult(int req, int res, Intent data) {
-        super.onActivityResult(req, res, data);
-        if (res != RESULT_OK || data == null || data.getData() == null) return;
-        if (req == REQ_EXPORT_DIARY) {
-            writeDiaryExport(data.getData());
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != pendingDocumentRequest) return;
+        String id = pendingDocumentId;
+        String layer = pendingLayer;
+        pendingDocumentId = null;
+        pendingDocumentRequest = 0;
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (id == null || !slotIdUsed(id)) { toast("原存档已不存在"); return; }
+        Uri uri = data.getData();
+        if (request == REQ_EXPORT_DIARY) {
+            writeDiaryExport(uri, id);
             return;
         }
-        if (req != REQ_PICK_CARD && req != REQ_PICK_SCENE && req != REQ_PICK_DIARY) return;
-        Uri uri = data.getData();
-        try {
-            String text;
+        new Thread(() -> {
+            final String text;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
-                if (in == null) { toast("无法打开文件"); return; }
-                text = readAll(in);
+                text = TextFiles.read(in);
+            } catch (Exception e) {
+                ui.post(() -> { if (!isDestroyed()) toast("读取文件失败：" + e.getMessage()); });
+                return;
             }
-            // Windows 记事本等工具会写 UTF-8 BOM，trim() 去不掉 U+FEFF，
-            // 会让 JSON 判断失败、整份文件被当成纯文本
-            if (text.startsWith("\uFEFF")) text = text.substring(1);
-            if (req == REQ_PICK_CARD) handleCardJson(text);
-            else if (req == REQ_PICK_DIARY) importDiaryText(text);
-            else applyLayer(pendingLayer, extractScene(text));
-        } catch (Exception e) {
-            toast("读取文件失败：" + e.getMessage());
-        }
+            ui.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!slotIdUsed(id)) { toast("原存档已不存在"); return; }
+                if (request == REQ_PICK_SCENE) {
+                    applyImportedLayer(layer, id, extractScene(text));
+                } else if (!id.equals(slotId(activeSlot))) {
+                    toast("存档已切换，请回到原存档重新导入");
+                } else if (request == REQ_PICK_CARD) {
+                    handleCardJson(text);
+                } else if (request == REQ_PICK_DIARY) {
+                    importDiaryText(text);
+                }
+            });
+        }).start();
     }
 
     /** 支持 chara_card_v2、原版导出（含 prompts 多档）、以及简单 person 结构。 */
@@ -2128,68 +1811,12 @@ public class MainActivity extends Activity {
             return;
         }
         final List<Card> cards = new ArrayList<>();
-        String simpleName = null, simpleDesc = null;
         try {
-            JSONObject root = new JSONObject(text.trim());
-
-            String spec = root.optString("spec", "");
-            if (spec.startsWith("chara_card")) {
-                JSONObject d = root.optJSONObject("data");
-                if (d != null) cards.add(Card.from(d));
-            }
-
-            JSONObject dataObj = root.optJSONObject("data");
-            if (dataObj != null) {
-                JSONObject prompts = dataObj.optJSONObject("prompts");
-                if (prompts != null) {
-                    for (Iterator<String> it = prompts.keys(); it.hasNext(); ) {
-                        String k = it.next();
-                        JSONObject c = prompts.optJSONObject(k);
-                        if (c == null) continue;
-                        JSONObject cd = c.optJSONObject("data");
-                        if (cd != null) {
-                            Card card = Card.from(cd);
-                            if (card.isUsable()) cards.add(card);
-                        }
-                    }
-                }
-                if (cards.isEmpty() && dataObj.has("name")) {
-                    Card c = Card.from(dataObj);
-                    if (c.isUsable()) cards.add(c);
-                }
-                // 只有基础 character 字段时的兜底
-                if (cards.isEmpty()) {
-                    JSONObject gd = dataObj.optJSONObject("gameData");
-                    if (gd != null) {
-                        JSONObject csd = gd.optJSONObject("characterSystemData");
-                        if (csd != null) {
-                            JSONObject ch = csd.optJSONObject("character");
-                            if (ch != null) {
-                                simpleName = ch.optString("name", "");
-                                simpleDesc = ch.optString("personality", "");
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 顶层扁平结构：{"name": "...", "description"/"persona"/"system_prompt": "..."}
-            if (cards.isEmpty()) {
-                String nm = root.optString("name", "");
-                String body = firstNonEmpty(root, "description", "persona",
-                        "system_prompt", "systemPrompt", "prompt", "content", "text");
-                if (!TextUtils.isEmpty(body)) {
-                    Card c = new Card();
-                    c.name = nm;
-                    c.description = body;
-                    cards.add(c);
-                }
-            }
-        } catch (Exception e) {
-            toast("不是有效的 JSON：" + e.getMessage());
+            for (JSONObject card : CardFiles.read(trimmed)) cards.add(Card.from(card));
+        } catch (org.json.JSONException e) {
+            toast("角色卡 JSON 格式无效");
             return;
         }
-
         if (!cards.isEmpty()) {
             if (cards.size() == 1) {
                 askImportMode(cards.get(0));
@@ -2225,14 +1852,6 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (!TextUtils.isEmpty(simpleName)) {
-            Card c = new Card();
-            c.name = simpleName;
-            c.personality = simpleDesc == null ? "" : simpleDesc;
-            askImportMode(c);
-            return;
-        }
-
         toast("没找到可用的人设数据");
     }
 
@@ -2263,8 +1882,6 @@ public class MainActivity extends Activity {
     private String getWorld(int idx) { return prefs.getString("world_" + slotId(idx), ""); }
     private String getScene(int idx) { return prefs.getString("scene_" + slotId(idx), ""); }
 
-    private void putWorld(String v) { prefs.edit().putString("world_" + slotId(activeSlot), v).apply(); }
-    private void putScene(String v) { prefs.edit().putString("scene_" + slotId(activeSlot), v).apply(); }
     private void clearLayer(String layer) {
         prefs.edit().remove(layer + "_" + slotId(activeSlot)).apply();
     }
@@ -2297,15 +1914,8 @@ public class MainActivity extends Activity {
 
     private void pickLayerFile(String layer) {
         pendingLayer = layer;
-        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-        i.setType("*/*");
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        try {
-            String title = "world".equals(layer) ? "\u9009\u62e9\u4e16\u754c\u89c2\u6587\u4ef6" : "\u9009\u62e9\u573a\u666f\u6587\u4ef6";
-            startActivityForResult(Intent.createChooser(i, title), REQ_PICK_SCENE);
-        } catch (Exception e) {
-            toast("\u6ca1\u6709\u53ef\u7528\u7684\u6587\u4ef6\u9009\u62e9\u5668");
-        }
+        pickDocument(REQ_PICK_SCENE, slotId(activeSlot),
+                "world".equals(layer) ? "选择世界观文件" : "选择场景文件");
     }
 
     /** \u4ece\u6587\u4ef6\u63d0\u53d6\u573a\u666f\uff08\u7eaf\u6587\u672c / chara_card scenario / World Info\uff09\u3002 */
@@ -2318,7 +1928,7 @@ public class MainActivity extends Activity {
                 JSONObject root = new JSONObject(t);
                 JSONObject d = root.optJSONObject("data");
                 if (d != null) {
-                    String sc = d.optString("scenario", "");
+                    String sc = ChatApi.string(d, "scenario");
                     if (!TextUtils.isEmpty(sc)) return sc;
                 }
                 String sc2 = root.optString("scenario", "");
@@ -2378,18 +1988,19 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private void applyLayer(final String layer, String content) {
-        final boolean isWorld = "world".equals(layer);
-        final String title = isWorld ? "\u4e16\u754c\u89c2" : "\u573a\u666f";
-        if (TextUtils.isEmpty(content)) { toast("\u6ca1\u63d0\u53d6\u5230\u5185\u5bb9"); return; }
-        String preview = content.length() > 500 ? content.substring(0, 500) + "\u2026" : content;
+    private void applyImportedLayer(String layer, String id, String content) {
+        boolean isWorld = "world".equals(layer);
+        String title = isWorld ? "世界观" : "场景";
+        if (TextUtils.isEmpty(content)) { toast("没有提取到内容"); return; }
+        String preview = content.length() > 500 ? content.substring(0, 500) + "…" : content;
         newDialog()
-                .setTitle("\u5bfc\u5165" + title + "\uff08" + content.length() + " \u5b57\uff09")
+                .setTitle("导入" + title + "（" + content.length() + " 字）")
                 .setMessage(preview)
-                .setNegativeButton("\u53d6\u6d88", null)
-                .setPositiveButton("\u5bfc\u5165", (d, w) -> {
-                    if (isWorld) putWorld(content); else putScene(content);
-                    toast(title + "\u5df2\u5bfc\u5165\uff08" + content.length() + " \u5b57\uff09");
+                .setNegativeButton("取消", null)
+                .setPositiveButton("导入", (d, w) -> {
+                    if (!slotIdUsed(id)) { toast("原存档已不存在"); return; }
+                    prefs.edit().putString((isWorld ? "world_" : "scene_") + id, content).apply();
+                    toast(title + "已导入");
                 })
                 .show();
     }
@@ -2447,6 +2058,8 @@ public class MainActivity extends Activity {
                 .setMessage(preview)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("覆盖", (d, w) -> {
+                    cancelChat();
+                    cancelDiary(slotId(activeSlot));
                     setSlotPersona(activeSlot, c.name == null ? "" : c.name,
                             prompt, c.firstMes == null ? "" : c.firstMes);
                     refreshTitle();
@@ -2463,19 +2076,6 @@ public class MainActivity extends Activity {
     /** chara_card_v2 角色卡。 */
 
     /** 依次取第一个非空的字段。 */
-    private static String firstNonEmpty(JSONObject o, String... keys) {
-        for (String k : keys) {
-            String v = o.optString(k, "");
-            if (!TextUtils.isEmpty(v) && !v.trim().isEmpty()) return v;
-        }
-        return "";
-    }
-
-    /**
-     * 纯文本人设。尝试从文本里推出名字：
-     *   优先找 "你扮演「X」" / "你是X" / "# X" / "名字: X" 这类写法。
-     * 推不出来就让用户自己输。
-     */
     private void handlePlainTextCard(final String text) {
         String guess = guessNameFromText(text);
         final EditText et = new EditText(this);
@@ -2555,18 +2155,14 @@ public class MainActivity extends Activity {
 
         static Card from(JSONObject d) {
             Card c = new Card();
-            c.name         = d.optString("name", "");
-            c.description  = d.optString("description", "");
-            c.personality  = d.optString("personality", "");
-            c.scenario     = d.optString("scenario", "");
-            c.firstMes     = d.optString("first_mes", "");
-            c.mesExample   = d.optString("mes_example", "");
-            c.creatorNotes = d.optString("creator_notes", "");
+            c.name         = ChatApi.string(d, "name").trim();
+            c.description  = CardFiles.description(d);
+            c.personality  = ChatApi.string(d, "personality");
+            c.scenario     = ChatApi.string(d, "scenario");
+            c.firstMes     = ChatApi.string(d, "first_mes");
+            c.mesExample   = ChatApi.string(d, "mes_example");
+            c.creatorNotes = ChatApi.string(d, "creator_notes");
             return c;
-        }
-
-        boolean isUsable() {
-            return !TextUtils.isEmpty(description) || !TextUtils.isEmpty(personality);
         }
 
         String buildSystemPrompt() {
@@ -2668,27 +2264,35 @@ public class MainActivity extends Activity {
         ScrollView wrapper = new ScrollView(this);
         wrapper.addView(box);
 
-        newDialog()
+        AlertDialog dialog = newDialog()
                 .setTitle("设置")
                 .setView(wrapper)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("保存", (d, w) -> {
-                    prefs.edit()
-                            .putString("key", keyEt.getText().toString().trim())
-                            .putString("base", emptyTo(baseEt.getText().toString(), DEF_BASE_URL))
-                            .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))
-                            .putInt("memoryCount", parseInt(memEt.getText().toString(), 5, 0, 30))
-                            .putInt("diaryEvery", parseInt(everyEt.getText().toString(), 6, 1, 100))
-                            .putBoolean("autoDiary", autoCb.isChecked())
-                            .putBoolean("guestEnabled", guestCb.isChecked())
-                            .putInt("sanitizeLevel", sanValues[chosenSan[0]])
-                            .putBoolean("darkMode", darkCb.isChecked())
-                            .apply();
-                    boolean themeChanged = darkCb.isChecked() != wasDark;
-                    toast("已保存");
-                    if (themeChanged) recreate();
-                })
+                .setPositiveButton("保存", null)
                 .show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String base = emptyTo(baseEt.getText().toString(), DEF_BASE_URL);
+            if (!ChatApi.isValidBase(base)) {
+                baseEt.setError("请输入有效的 HTTP 或 HTTPS 地址");
+                baseEt.requestFocus();
+                return;
+            }
+            prefs.edit()
+                    .putString("key", keyEt.getText().toString().trim())
+                    .putString("base", base)
+                    .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))
+                    .putInt("memoryCount", parseInt(memEt.getText().toString(), 5, 0, 30))
+                    .putInt("diaryEvery", parseInt(everyEt.getText().toString(), 6, 1, 100))
+                    .putBoolean("autoDiary", autoCb.isChecked())
+                    .putBoolean("guestEnabled", guestCb.isChecked())
+                    .putInt("sanitizeLevel", sanValues[chosenSan[0]])
+                    .putBoolean("darkMode", darkCb.isChecked())
+                    .apply();
+            boolean themeChanged = darkCb.isChecked() != wasDark;
+            toast("已保存");
+            if (themeChanged) recreate();
+            dialog.dismiss();
+        });
     }
 
     private EditText field(LinearLayout parent, String label, String value, boolean secret) {
@@ -2727,35 +2331,27 @@ public class MainActivity extends Activity {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
-    private boolean registerChatConnection(HttpURLConnection conn, int generation) {
-        synchronized (chatConnectionLock) {
-            if (generation != requestGeneration) return false;
-            activeConn = conn;
-            return true;
-        }
-    }
-
-    private void finishChatConnection(HttpURLConnection conn) {
-        synchronized (chatConnectionLock) {
-            if (activeConn == conn) activeConn = null;
-        }
-        conn.disconnect();
-    }
-
     private void cancelChat() {
-        final HttpURLConnection old;
-        synchronized (chatConnectionLock) {
-            requestGeneration++;
-            old = activeConn;
-            activeConn = null;
-        }
+        requestGeneration++;
+        removePreview();
+        if (chatRequest != null) chatRequest.cancel();
+        chatRequest = null;
         sending = false;
-        if (old != null) new Thread(old::disconnect).start();
+        removeTyping();
+    }
+
+    private void cancelDiary(String id) {
+        if (diaryRequest != null && (id == null || id.equals(diaryTarget))) {
+            diaryRequest.cancel();
+            diaryRequest = null;
+            diaryTarget = null;
+        }
     }
 
     @Override
     protected void onDestroy() {
         cancelChat();
+        cancelDiary(null);
         ui.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -2764,9 +2360,6 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (sending) {
             cancelChat();
-            // 回调会因 generation 变化全部作废，没人再收尾：必须自己清掉「正在输入」
-            // 和未提交的半截回复，否则它会一直挂在列表底部。
-            removeTyping();
             renderHistory();
             toast("已中断");
             return;

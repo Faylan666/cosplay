@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# cos / coss 手工构建脚本（无 Gradle，单文件 Java）
+# cos / coss 手工构建脚本（无 Gradle）
 #
 # 用法:
 #   ./build.sh cos        # 生成 cos.apk
@@ -82,6 +82,7 @@ mkdir -p build/classes build/dex
 # 1) 编译 Java
 javac -encoding UTF-8 -source 8 -target 8 -nowarn \
       -classpath "$ANDROID_JAR" \
+      -sourcepath "src:$ROOT/common/src" \
       -d build/classes "$MAIN_REL"
 
 # 2) 生成 R.java 并一起编译（目前代码只用 android.R，保留这一步以防以后加资源）
@@ -114,5 +115,5 @@ apksigner sign --ks "$KS_FILE" --ks-pass env:KS_PASS --ks-key-alias "$KS_ALIAS" 
       --out "$OUT" build/aligned.apk
 
 echo "== 完成: $OUT =="
-aapt dump badging "$OUT" | head -1 | sed 's/ platformBuild.*//'
+aapt dump badging "$OUT" | sed -n '1s/ platformBuild.*//p'
 apksigner verify --print-certs "$OUT" | sed -n '1,3p'
