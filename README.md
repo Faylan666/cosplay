@@ -1,15 +1,25 @@
-# cos / coss 源码
+# cos / coss
 
-两个 Android App 的完整源码（纯 Java、单文件、无 Gradle），随时可本地重新编译。
+cos 和 coss 是两款原生 Android AI 角色扮演聊天应用。你可以为对话设置角色人设、世界观和场景，用独立存档延续不同的故事。角色可以根据聊天内容写日记，并在后续对话中参考近期的日记摘录。
 
-| 目录 | 包名 | 版本 | 说明 |
+| 应用 | 包名 | 版本 | 玩法 |
 |---|---|---|---|
-| `cos/` | `com.cos.chat` | 4.6（versionCode 37） | 单人聊天 |
-| `coss/` | `com.coss.group` | 4.4（versionCode 35） | 群聊 |
+| `cos` | `com.cos.chat` | 4.6（versionCode 37） | 与一个角色进行一对一聊天 |
+| `coss` | `com.coss.group` | 4.4（versionCode 35） | 与多个角色在同一存档里群聊，可逐轮发言、切换台前模式或用 `@名字` 点名 |
 
-构建后，APK 默认生成在仓库根目录。
+两款应用都支持在本机保存多份聊天存档、导入和导出日记，以及切换深色模式。聊天和日记生成时，应用会将所需的对话上下文发给你配置的模型服务。
+
+## 下载和使用
+
+1. 在 [GitHub Releases](https://github.com/Faylan666/cos/releases) 下载 `cos.apk` 或 `coss.apk`。两款应用均支持 Android 6.0 及以上版本，可以同时安装。
+2. 打开应用的「设置」，填写 API Key，并确认服务地址和模型名称。默认使用 DeepSeek 的 `deepseek-chat`，也可以配置使用兼容 `/chat/completions` 的模型服务。
+3. 创建存档，设置或导入角色人设，即可开始聊天。
+
+发布的 APK 使用调试签名。如果设备上已有使用其他签名的同包名应用，请先导出需要保留的内容，再卸载旧版或使用旧版密钥重新构建。
 
 ## 目录结构
+
+两个应用均使用 Java 实现，使用仓库内的脚本构建，无需 Gradle。构建后，APK 默认生成在仓库根目录。
 
 ```
 cos/
