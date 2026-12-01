@@ -117,7 +117,8 @@ public class MainActivity extends Activity {
     private static final int HIST_WINDOW = 24;
 
     private final List<JSONObject> history = new ArrayList<>();
-    private volatile HttpURLConnection activeConn;
+    private final Object chatConnectionLock = new Object();
+    private HttpURLConnection activeConn;
     private volatile boolean sending = false;
     /** 请求/界面代次。切换或删除存档、主动中断时使旧回调失效。 */
     private volatile int requestGeneration = 0;
@@ -475,23 +476,18 @@ public class MainActivity extends Activity {
      *   【其他人】xxx    -> char（显示名字）
      * 如果全文没有标签，整段当作主角发言。
      */
-    private void commitAnswer(String rawAnswer) {
-        String answer = stripNulls(rawAnswer);
-        if (answer.isEmpty()) answer = rawAnswer;
+    private void commitAnswer(String answer) {
         String mainName = slotName(activeSlot);
         java.util.List<String[]> segs = splitSegments(answer, mainName);
 
         if (segs.isEmpty()) {
             // 无标签：整段作为主角发言
             addMessage("char", "", answer.trim());
-            addBubble(answer.trim(), true);
-            return;
-        }
-
-        msgContainer.removeAllViews();
-        for (String[] seg : segs) {
-            String kind = seg[0], nm = seg[1], body = seg[2];
-            addMessage(kind, nm, body);
+        } else {
+            for (String[] seg : segs) {
+                String kind = seg[0], nm = seg[1], body = seg[2];
+                addMessage(kind, nm, body);
+            }
         }
         renderHistory();
     }
@@ -642,8 +638,11 @@ public class MainActivity extends Activity {
         scrollToBottom();
 
         sending = true;
-        final String userText = t;
-        new Thread(() -> streamCompletion(userText, generation)).start();
+        final int slotIndex = activeSlot;
+        final String sid = slotId(slotIndex);
+        int from = Math.max(0, history.size() - HIST_WINDOW);
+        List<JSONObject> recentHistory = new ArrayList<>(history.subList(from, history.size()));
+        new Thread(() -> streamCompletion(recentHistory, slotIndex, sid, generation)).start();
     }
 
     private void addMessage(String role, String content) {
@@ -795,12 +794,10 @@ public class MainActivity extends Activity {
         return level == SANITIZE_AGGRESSIVE && ticDensity(original) >= 0.6;
     }
 
-    private void streamCompletion(final String userText, final int generation) {
+    private void streamCompletion(List<JSONObject> recentHistory, int slotIndex, String sid, int generation) {
         HttpURLConnection conn = null;
-        final int slotIndex = activeSlot;
-        final String sid = slotId(slotIndex);
         try {
-            // 在拼请求前固定本次请求所属的存档，之后的回调不能写别的存档
+            if (generation != requestGeneration) return;
             JSONObject body = new JSONObject();
             body.put("model", getModel());
             body.put("stream", true);
@@ -846,51 +843,42 @@ public class MainActivity extends Activity {
                 msgs.put(sys);
             }
             String mainName = slotName(slotIndex);
-            synchronized (history) {
-                // 只发送最近 HIST_WINDOW 条（存档仍保存全量），切断“照抄自己前几轮”的闭环
-                int fromIdx = Math.max(0, history.size() - HIST_WINDOW);
-                for (int hi = fromIdx; hi < history.size(); hi++) {
-                    JSONObject h = history.get(hi);
-                    String who = h.optString("who", "");
-                    if (TextUtils.isEmpty(who)) {
-                        who = "assistant".equals(h.optString("role", "")) ? "char" : "user";
-                    }
-                    String nm = h.optString("name", "");
-                    // 只净化发给模型的副本：口癖整句剔掉，让模型照着自己写得好句子往下接
-                    final int sanLevel = sanitizeLevel();
-                    final boolean isUser = "user".equals(who);
-                    String body0 = sanitizeForContext(h.optString("content", ""), sanLevel);
-                    if (!isUser) {
-                        if (TextUtils.isEmpty(body0)) continue;
-                        // 密集档：这条本来就几乎全是口癖，整条不发，别让模型照着学
-                        if (dropWholeTurn(h.optString("content", ""), sanLevel)) continue;
-                    } else if (TextUtils.isEmpty(body0)) {
-                        // 用户的发言永远不丢：丢了上下文就断了，宁可原样发
-                        body0 = h.optString("content", "");
-                    }
-                    JSONObject m = new JSONObject();
-                    if ("user".equals(who)) {
-                        m.put("role", "user");
-                        m.put("content", "\u6211\uff1a" + body0);
-                    } else if ("narrator".equals(who)) {
-                        // 旁白归入 assistant，带标签以便模型学习格式
-                        m.put("role", "assistant");
-                        m.put("content", "\u3010\u65c1\u767d\u3011" + body0);
-                    } else {
-                        m.put("role", "assistant");
-                        String prefix = (TextUtils.isEmpty(nm) || nm.equals(mainName))
-                                ? "\u3010" + mainName + "\u3011"
-                                : "\u3010" + nm + "\u3011";
-                        m.put("content", prefix + body0);
-                    }
-                    msgs.put(m);
+            final int sanLevel = sanitizeLevel();
+            for (JSONObject h : recentHistory) {
+                String who = h.optString("who", "");
+                if (TextUtils.isEmpty(who)) {
+                    who = "assistant".equals(h.optString("role", "")) ? "char" : "user";
                 }
+                String nm = h.optString("name", "");
+                final boolean isUser = "user".equals(who);
+                String body0 = h.optString("content", "");
+                if (!isUser) {
+                    if (dropWholeTurn(body0, sanLevel)) continue;
+                    body0 = sanitizeForContext(body0, sanLevel);
+                    if (TextUtils.isEmpty(body0)) continue;
+                }
+                JSONObject m = new JSONObject();
+                if ("user".equals(who)) {
+                    m.put("role", "user");
+                    m.put("content", "\u6211\uff1a" + body0);
+                } else if ("narrator".equals(who)) {
+                    // 旁白归入 assistant，带标签以便模型学习格式
+                    m.put("role", "assistant");
+                    m.put("content", "\u3010\u65c1\u767d\u3011" + body0);
+                } else {
+                    m.put("role", "assistant");
+                    String prefix = (TextUtils.isEmpty(nm) || nm.equals(mainName))
+                            ? "\u3010" + mainName + "\u3011"
+                            : "\u3010" + nm + "\u3011";
+                    m.put("content", prefix + body0);
+                }
+                msgs.put(m);
             }
             body.put("messages", msgs);
 
             String endpoint = getBase().replaceAll("/+$", "") + "/chat/completions";
             conn = (HttpURLConnection) new URL(endpoint).openConnection();
-            activeConn = conn;
+            if (!registerChatConnection(conn, generation)) return;
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(20000);
             conn.setReadTimeout(180000);
@@ -961,31 +949,32 @@ public class MainActivity extends Activity {
             }
             br.close();
 
-            final String answer = acc.toString();
+            final String answer = acc.toString().trim();
             ui.post(() -> {
                 if (!isCurrent(generation, slotIndex)) return;
                 removeTyping();
+                sending = false;
                 if (answer.isEmpty()) {
+                    renderHistory();
                     addBubble("⚠️ 模型没有返回内容", true);
                 } else {
                     commitAnswer(answer);
+                    maybeAutoDiary(slotIndex, sid, generation);
                 }
                 scrollToBottom();
-                sending = false;
-                maybeAutoDiary(slotIndex, sid, generation);
             });
 
         } catch (final Exception e) {
             ui.post(() -> {
                 if (!isCurrent(generation, slotIndex)) return;
                 removeTyping();
+                renderHistory();
                 addBubble("⚠️ 网络错误：" + e.getMessage(), true);
                 scrollToBottom();
                 sending = false;
             });
         } finally {
-            if (conn != null) conn.disconnect();
-            if (activeConn == conn) activeConn = null;
+            if (conn != null) finishChatConnection(conn);
         }
     }
 
@@ -1008,15 +997,6 @@ public class MainActivity extends Activity {
         android.util.Log.w("COSSTREAM", "MISS len=" + text.length());
     }
 
-
-    /** 清理残留的 "null" 字面量（旧版 optString 隐患保底）。 */
-    private static String stripNulls(String s) {
-        if (s == null || s.isEmpty()) return "";
-        String t = s;
-        while (t.startsWith("null")) t = t.substring(4).trim();
-        while (t.endsWith("null")) t = t.substring(0, t.length() - 4).trim();
-        return t.replace("nullnull", "");
-    }
 
     private static String readAll(InputStream in) {
         if (in == null) return "";
@@ -1101,7 +1081,7 @@ public class MainActivity extends Activity {
             return;
         }
         prefs.edit().putInt("sinceDiary_" + sid, 0).apply();
-        new Thread(() -> runDiary(slotIndex, generation)).start();
+        new Thread(() -> runDiary(slotIndex, sid, generation)).start();
     }
 
     private boolean startDiary() {
@@ -1110,33 +1090,27 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /** 日记任务固定存档快照，完成后只更新仍有效的界面。 */
-    private void runDiary(int slotIndex, int generation) {
+    private void runDiary(int slotIndex, String sid, int generation) {
         try {
-            Diary d = writeDiary(slotIndex);
-            if (d == null) return;
-            final int total = countDiaries(slotIndex);
-            ui.post(() -> {
-                if (!isCurrent(generation, slotIndex)) return;
-                toast("写好了日记（共 " + total + " 篇）");
-            });
+            writeDiary(slotIndex, sid, generation);
         } catch (final Exception e) {
-            // 失败时把计次补回去，下一轮会重试，不会因为一次失败就漏掉这篇
-            final String sidFail = slotId(slotIndex);
-            int every = prefs.getInt("diaryEvery", 6);
-            prefs.edit().putInt("sinceDiary_" + sidFail, Math.max(0, every - 1)).apply();
             ui.post(() -> {
-                if (!isCurrent(generation, slotIndex)) return;
-                toast("写日记失败：" + e.getMessage() + "，下次再试");
+                if (isDestroyed() || !slotIdUsed(sid)) return;
+                int every = prefs.getInt("diaryEvery", 6);
+                String counter = "sinceDiary_" + sid;
+                int rounds = Math.max(prefs.getInt(counter, 0), every - 1);
+                prefs.edit().putInt(counter, rounds).apply();
+                if (isCurrent(generation, slotIndex)) {
+                    toast("写日记失败：" + e.getMessage() + "，下次再试");
+                }
             });
         } finally {
-            diaryBusy = false;
+            ui.post(() -> diaryBusy = false);
         }
     }
 
-    /** 让指定存档的角色以第一人称写一篇日记；数据只写该存档。 */
-    private Diary writeDiary(int slotIndex) throws Exception {
-        final String sid = slotId(slotIndex);
+    /** 让指定存档的角色以第一人称写一篇日记。 */
+    private void writeDiary(int slotIndex, String sid, int generation) throws Exception {
         final int span = prefs.getInt("diarySpan", 20);
         StringBuilder ctx = new StringBuilder();
         int totalMsgs = 0;
@@ -1160,11 +1134,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) { }
         }
-        if (ctx.length() == 0) {
-            // 没有新内容：把锚点推到当前位置，下次不再扫同一段
-            prefs.edit().putInt("diaryAnchor_" + sid, totalMsgs).apply();
-            return null;
-        }
+        if (ctx.length() == 0) return;
 
         JSONObject slot = slot(slotIndex);
         String persona = slot == null ? "" : slot.optString("persona", "");
@@ -1234,21 +1204,20 @@ public class MainActivity extends Activity {
         d.date = today();
         d.time = nowTime();
         d.content = raw.trim();
-        if (d.content.isEmpty()) return null;
+        if (d.content.isEmpty()) throw new Exception("模型没有返回日记正文");
         d.mood = mood;
-        // 不回读内存 diaries（可能已切到另一存档）；直接追加到绑定存档的 JSON 数组。
-        List<Diary> saved = readDiaries(sid);
-        saved.add(d);
-        writeDiaries(sid, saved);
-        // 写完才推进锚点：失败时不推进，下次会重试同一段。
-        // 用进入本方法时读到的 totalMsgs，而不是重读最新长度——
-        // 写日记要几十秒，期间新增的消息若被算进锚点就会被永久跳过。
-        prefs.edit().putInt("diaryAnchor_" + sid, totalMsgs).apply();
-        return d;
-    }
-
-    private int countDiaries(int slotIndex) {
-        return readDiaries(slotId(slotIndex)).size();
+        final int writtenThrough = totalMsgs;
+        ui.post(() -> {
+            if (isDestroyed() || !slotIdUsed(sid)) return;
+            // 和导入、删除等界面操作在同一线程更新，避免读取相同旧列表后相互覆盖。
+            List<Diary> saved = readDiaries(sid);
+            saved.add(d);
+            writeDiaries(sid, saved);
+            prefs.edit().putInt("diaryAnchor_" + sid, writtenThrough).apply();
+            if (isCurrent(generation, slotIndex)) {
+                toast("写好了日记（共 " + saved.size() + " 篇）");
+            }
+        });
     }
 
     private List<Diary> readDiaries(String sid) {
@@ -1277,24 +1246,27 @@ public class MainActivity extends Activity {
         HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
         // 不要写进 activeConn：那是「聊天流」的中断句柄，
         // 写日记的请求覆盖它会让返回键断错连接、聊天流反而继续跑。
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(120000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        conn.setRequestProperty("Authorization", "Bearer " + getKey());
-        byte[] payload = body.toString().getBytes("UTF-8");
-        try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            String err = readAll(conn.getErrorStream());
+        String all;
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(120000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + getKey());
+            byte[] payload = body.toString().getBytes("UTF-8");
+            try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String err = readAll(conn.getErrorStream());
+                if (err.length() > 120) err = err.substring(0, 120) + "…";
+                // 抛出去让调用方走「失败提示 + 计次补偿」；返回空串会让 401/429 完全静默
+                throw new Exception("HTTP " + code + (err.isEmpty() ? "" : " " + err));
+            }
+            all = readAll(conn.getInputStream());
+        } finally {
             conn.disconnect();
-            if (err.length() > 120) err = err.substring(0, 120) + "…";
-            // 抛出去让调用方走「失败提示 + 计次补偿」；返回空串会让 401/429 完全静默
-            throw new Exception("HTTP " + code + (err.isEmpty() ? "" : " " + err));
         }
-        String all = readAll(conn.getInputStream());
-        conn.disconnect();
         try {
             JSONObject o = new JSONObject(all);
             JSONArray ch = o.optJSONArray("choices");
@@ -1492,9 +1464,10 @@ public class MainActivity extends Activity {
         if (sending) { toast("还在回复中…"); return; }
         if (!startDiary()) { toast("正在写日记…"); return; }
         final int slotIndex = activeSlot;
+        final String sid = slotId(slotIndex);
         final int generation = requestGeneration;
         toast("正在写…");
-        new Thread(() -> runDiary(slotIndex, generation)).start();
+        new Thread(() -> runDiary(slotIndex, sid, generation)).start();
     }
 
     private void clearDiaries() {
@@ -1669,12 +1642,7 @@ public class MainActivity extends Activity {
     /** 切换存档：先存当前，再载入目标。 */
     private void switchSlot(int idx) {
         if (idx == activeSlot || idx < 0 || idx >= saveSlots.length()) return;
-        requestGeneration++;
-        if (activeConn != null) {
-            HttpURLConnection old = activeConn;
-            new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-        }
-        sending = false;
+        cancelChat();
         saveHistory();
         activeSlot = idx;
         persistSlots();
@@ -1712,12 +1680,7 @@ public class MainActivity extends Activity {
             o.put("firstMes", firstMes == null ? "" : firstMes);
             // 切到新存档会让正在进行的回复失去归属：必须同时断开连接、复位 sending，
             // 否则旧回调全部因 generation 失效，没人再复位 sending，输入框会一直卡在「回复中」。
-            requestGeneration++;
-            if (activeConn != null) {
-                HttpURLConnection old = activeConn;
-                new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-            }
-            sending = false;
+            cancelChat();
             saveHistory();
             saveSlots.put(o);
             activeSlot = saveSlots.length() - 1;
@@ -1737,12 +1700,7 @@ public class MainActivity extends Activity {
         // 只有删到「当前存档或它前面的存档」才会让在途回复失去归属（下标会变）；
         // 删后面的存档不该打断当前对话，否则半截回复会被静默丢弃。
         if (idx <= activeSlot) {
-            requestGeneration++;
-            if (activeConn != null) {
-                HttpURLConnection old = activeConn;
-                new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-            }
-            sending = false;
+            cancelChat();
         }
         saveSlots.remove(idx);
         prefs.edit().remove("history_" + sid).remove("diary_" + sid)
@@ -1765,14 +1723,12 @@ public class MainActivity extends Activity {
                 .setMessage("当前聊天记录会被清空，确定吗？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
-                    requestGeneration++;
-                    if (activeConn != null) {
-                        HttpURLConnection old = activeConn;
-                        new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-                    }
-                    sending = false;
+                    if (diaryBusy) { toast("正在写日记，稍后再清空"); return; }
+                    cancelChat();
                     history.clear();
                     saveHistory();
+                    String sid = slotId(activeSlot);
+                    prefs.edit().remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid).apply();
                     renderHistory();
                     String fm = getFirstMes();
                     if (!TextUtils.isEmpty(fm)) {
@@ -2771,27 +2727,43 @@ public class MainActivity extends Activity {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        // 实例销毁后，在途线程的 ui.post 回调和 responseGeneration 都属于这个旧实例：
-        // 必须先失效，否则 recreate() 后旧实例还会把回复写回存储，覆盖新实例的数据。
-        requestGeneration++;
-        ui.removeCallbacksAndMessages(null);
-        if (activeConn != null) {
-            try { activeConn.disconnect(); } catch (Exception ignored) { }
+    private boolean registerChatConnection(HttpURLConnection conn, int generation) {
+        synchronized (chatConnectionLock) {
+            if (generation != requestGeneration) return false;
+            activeConn = conn;
+            return true;
+        }
+    }
+
+    private void finishChatConnection(HttpURLConnection conn) {
+        synchronized (chatConnectionLock) {
+            if (activeConn == conn) activeConn = null;
+        }
+        conn.disconnect();
+    }
+
+    private void cancelChat() {
+        final HttpURLConnection old;
+        synchronized (chatConnectionLock) {
+            requestGeneration++;
+            old = activeConn;
             activeConn = null;
         }
         sending = false;
+        if (old != null) new Thread(old::disconnect).start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelChat();
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (sending && activeConn != null) {
-            requestGeneration++;
-            HttpURLConnection old = activeConn;
-            new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-            sending = false;
+        if (sending) {
+            cancelChat();
             // 回调会因 generation 变化全部作废，没人再收尾：必须自己清掉「正在输入」
             // 和未提交的半截回复，否则它会一直挂在列表底部。
             removeTyping();

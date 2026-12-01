@@ -131,7 +131,8 @@ public class MainActivity extends Activity {
     private TextView castBar;
     private View typingRow;
 
-    private volatile HttpURLConnection activeConn;
+    private final Object chatConnectionLock = new Object();
+    private HttpURLConnection activeConn;
     /** 设置框里的场景输入框（导入后回填用） */
     private EditText sceneFieldRef;
     /** 待导入的分层：world / scene。 */
@@ -145,9 +146,6 @@ public class MainActivity extends Activity {
     private volatile int requestGeneration = 0;
     /** 写日记任务锁与目标存档，避免自动、手动、切存档时相互覆盖。 */
     private volatile boolean diaryBusy = false;
-    private volatile int diaryArchive = -1;
-    /** 与当前发言请求绑定的成员快照，移除成员不会使轮次计算越界。 */
-    private List<Role> requestCast = new ArrayList<>();
 
     private boolean roundRobin = true;      // true=逐轮模式，false=台前模式
     private int     roundCursor = 0;
@@ -321,12 +319,7 @@ public class MainActivity extends Activity {
 
     private void switchArchive(int idx) {
         if (idx == activeArch || idx < 0 || idx >= archives.length()) return;
-        requestGeneration++;
-        if (activeConn != null) {
-            HttpURLConnection old = activeConn;
-            new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-        }
-        sending = false;
+        cancelChat();
         // 不要在这里 saveDiaries()：日记是 writeDiary 直接写存储的，内存 diaries 是旧快照，
         // 写回会把刚写好的那篇整篇抹掉（且日记锚点已推进，重写不回来）。
         saveCast(); saveLog();
@@ -358,12 +351,7 @@ public class MainActivity extends Activity {
     private void addArchive(String name) {
         // 新建存档会切走 activeArch：在途回复若不在这里失效，回调会通过
         // generation 校验并把内容写进新存档（串档）。这里必须和 switchArchive 一样收口。
-        requestGeneration++;
-        if (activeConn != null) {
-            HttpURLConnection old = activeConn;
-            new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-        }
-        sending = false;
+        cancelChat();
         saveCast(); saveLog();
         JSONObject a = new JSONObject();
         try {
@@ -384,12 +372,7 @@ public class MainActivity extends Activity {
     private void deleteArchive(int idx) {
         if (archives.length() <= 1) { toast("\u81f3\u5c11\u4fdd\u7559\u4e00\u4e2a\u5b58\u6863"); return; }
         String id = archId(idx);
-        requestGeneration++;
-        if (activeConn != null) {
-            HttpURLConnection old = activeConn;
-            new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-        }
-        sending = false;
+        cancelChat();
         archives.remove(idx);
         android.content.SharedPreferences.Editor ed = prefs.edit()
                 .remove("cast_" + id).remove("log_" + id).remove("diary_" + id)
@@ -1048,9 +1031,6 @@ public class MainActivity extends Activity {
 
     // ================= 发送 =================
 
-    /** 用户上一次点名的对象（null = 对全群）。 */
-    private String pendingTarget = null;
-
     private void onSend() {
         if (sending) { toast("还在回复中…"); return; }
         String t = input.getText().toString().trim();
@@ -1058,119 +1038,91 @@ public class MainActivity extends Activity {
         if (getKey().isEmpty()) { showSettings(); return; }
         if (cast.isEmpty()) { toast("先添加角色"); showCastMenu(); return; }
 
-        // 支持 @名字 点名
-        for (Role r : cast) {
-            if (t.startsWith("@" + r.name) || t.contains("@" + r.name)) {
-                pendingTarget = r.name;
-                break;
+        List<Role> turnCast = new ArrayList<>(cast);
+        Role speaker = null;
+        for (Role r : turnCast) {
+            if (t.contains("@" + r.name) && (speaker == null || r.name.length() > speaker.name.length())) {
+                speaker = r;
             }
+        }
+        if (speaker == null && roundRobin) {
+            int idx = roundCursor % turnCast.size();
+            roundCursor = (idx + 1) % turnCast.size();
+            speaker = turnCast.get(idx);
         }
 
         final int generation = ++requestGeneration;
-        requestCast = new ArrayList<>(cast);
+        final int archive = activeArch;
+        final Role turnSpeaker = speaker;
         input.setText("");
         append("user", "", t);
         bubble("user", "", t, false);
 
         sending = true;
         removeTyping();
-        new Thread(() -> runTurn(generation)).start();
+        new Thread(() -> runTurn(turnSpeaker, turnCast, archive, generation)).start();
     }
 
-    /** 一次发言轮次。按模式决定谁来接话。 */
-    private void runTurn(int generation) {
-        // 本轮使用固定的成员列表，不允许 UI 上的增删影响轮次游标。
-        final List<Role> turnCast = new ArrayList<>(requestCast);
-        final int turnArchive = activeArch;
-        if (turnCast.isEmpty()) {
-            ui.post(() -> { removeTyping(); sending = false; });
-            return;
-        }
-        // 点名优先：不管什么模式，先让被点的人说
-        Role target = null;
-        if (pendingTarget != null) {
-            for (Role r : turnCast) {
-                if (r.name.equals(pendingTarget)) { target = r; break; }
-            }
-        }
+    private void runTurn(Role speaker, List<Role> turnCast, int archive, int generation) {
+        if (generation != requestGeneration) return;
         try {
-            if (pendingTarget != null) {
-                boolean known = false;
-                for (Role r : turnCast) if (r.name.equals(pendingTarget)) { known = true; break; }
-                pendingTarget = null;
-            }
-            if (target != null) {
-                speakOne(target, turnCast, generation);
-            } else if (roundRobin) {
-                // 逐轮：只叫下一个人
-                int idx = roundCursor % turnCast.size();
-                roundCursor = (idx + 1) % turnCast.size();
-                speakOne(turnCast.get(idx), turnCast, generation);
+            if (speaker != null) {
+                speakOne(speaker, turnCast, archive, generation);
             } else {
-                // 台前：让模型自己决定谁接、可以多人
-                speakStage(turnCast, generation);
+                speakStage(turnCast, archive, generation);
             }
         } catch (final Exception e) {
             ui.post(() -> {
                 if (generation != requestGeneration) return;
                 removeTyping();
+                renderLog();
                 bubble("narrator", "", "⚠️ " + e.getMessage(), false);
                 sending = false;
             });
-            return;
-        } finally {
-
-        }
-
-        // 只有完成发言且仍处于同一存档，才累计日记。
-        // 不能用 sending 判断：它由主线程 post 复位，此处可能尚未执行。
-        if (generation != requestGeneration || turnArchive != activeArch) return;
-        if (prefs.getBoolean("autoDiary", true)) {
-            int every = prefs.getInt("diaryEvery", 6);
-            List<Role> due = new ArrayList<>();
-            for (Role r : turnCast) r.sinceDiary++;
-            for (Role r : turnCast) {
-                if (r.sinceDiary >= every) { r.sinceDiary = 0; due.add(r); }
-            }
-            if (!due.isEmpty()) {
-                // 只有当前存档仍显示这些成员时才保存到它，避免跨存档写入
-                boolean same = activeArch < archives.length() && cast.size() == turnCast.size();
-                if (same) {
-                    for (int i = 0; i < cast.size(); i++) if (cast.get(i) != turnCast.get(i)) { same = false; break; }
-                }
-                if (same) saveCast();
-                if (!diaryBusy) {
-                    diaryBusy = true;
-                    diaryArchive = turnArchive;
-                    final List<Role> dueFinal = due;
-                    final int aid = turnArchive;
-                    new Thread(() -> runDiaryBatch(dueFinal, aid, generation)).start();
-                }
-            }
         }
     }
 
-    private void runDiaryBatch(List<Role> due, int archive, int generation) {
+    /** 在主线程提交回复后累计轮数，让日记能读到这次回复。 */
+    private void countCompletedTurn(List<Role> turnCast, int archive, int generation) {
+        if (!prefs.getBoolean("autoDiary", true)) return;
+        int every = prefs.getInt("diaryEvery", 6);
+        List<Role> due = new ArrayList<>();
+        for (Role r : turnCast) {
+            if (!cast.contains(r)) continue;
+            r.sinceDiary++;
+            if (!diaryBusy && r.sinceDiary >= every) {
+                r.sinceDiary = 0;
+                due.add(r);
+            }
+        }
+        saveCast();
+        if (!due.isEmpty()) {
+            diaryBusy = true;
+            String aid = archId(archive);
+            new Thread(() -> runDiaryBatch(due, archive, aid, generation)).start();
+        }
+    }
+
+    private void runDiaryBatch(List<Role> due, int archive, String aid, int generation) {
         try {
-            // 逐个角色写：一个失败不影响其它人；失败的把计次补回，下轮重试
+            // 一个角色写失败仍继续处理其他角色，并保留失败角色的计次。
             for (Role r : due) {
                 try {
-                    writeDiary(r, archive);
+                    writeDiary(r, archive, aid);
                 } catch (final Exception e) {
-                    int every = prefs.getInt("diaryEvery", 6);
-                    r.sinceDiary = Math.max(0, every - 1);
-                    if (archive == activeArch) saveCast();
-                    final String msg = e.getMessage();
                     ui.post(() -> {
-                        if (generation == requestGeneration && archive == activeArch)
-                            bubble("narrator", "", "⚠️ " + r.name + " 写日记失败：" + msg, false);
+                        if (!aid.equals(archId(activeArch)) || !cast.contains(r)) return;
+                        int every = prefs.getInt("diaryEvery", 6);
+                        r.sinceDiary = Math.max(r.sinceDiary, every - 1);
+                        saveCast();
+                        if (generation == requestGeneration) {
+                            bubble("narrator", "", "⚠️ " + r.name + " 写日记失败：" + e.getMessage(), false);
+                        }
                     });
                 }
             }
         } finally {
-            // 任何 Throwable（例如拼 prompt 时 OOM）都不能把 diaryBusy 永远留在 true
-            diaryBusy = false;
-            diaryArchive = -1;
+            ui.post(() -> diaryBusy = false);
         }
     }
 
@@ -1178,9 +1130,8 @@ public class MainActivity extends Activity {
      * 让角色自己写一篇日记。不是让模型总结，是用角色口吻自由写，
      * 只取最近若干条对话作为素材。
      */
-    private void writeDiary(Role r, int archive) throws Exception {
+    private void writeDiary(Role r, int archive, String aid) throws Exception {
         final int span = prefs.getInt("diarySpan", 20);
-        final String aid = archId(archive);
         StringBuilder ctx = new StringBuilder();
         java.util.List<JSONObject> tail = new java.util.ArrayList<>();
         int totalMsgs = 0;
@@ -1198,11 +1149,7 @@ public class MainActivity extends Activity {
                     JSONObject o = a.optJSONObject(i);
                     if (o != null) tail.add(o);
                 }
-                if (from >= totalMsgs) {
-                    // 没有新内容：推进锚点直接返回
-                    prefs.edit().putInt(anchorKey, totalMsgs).apply();
-                    return;
-                }
+                if (from >= totalMsgs) return;
             }
         } catch (Exception ignored) { }
         for (JSONObject o : tail) {
@@ -1260,7 +1207,7 @@ public class MainActivity extends Activity {
         body.put("temperature", 0.8);
         body.put("messages", msgs);
 
-        String raw = stripNulls(requestOnce(body));
+        String raw = requestOnce(body);
         if (TextUtils.isEmpty(raw)) throw new Exception("模型没有返回内容");
 
         // 抽出 <心情：...>
@@ -1276,30 +1223,26 @@ public class MainActivity extends Activity {
         }
 
         raw = raw == null ? "" : raw.trim();
-        // 只回了心情、没有正文时不落库；锚点也不推进，下一轮会重试
-        if (raw.isEmpty()) return;
+        if (raw.isEmpty()) throw new Exception("模型没有返回日记正文");
         Diary d = new Diary();
         d.role = r.name;
         d.date = today();
         d.time = nowTime();
         d.content = raw;
         d.mood = mood;
-        // 只更新指定存档的日记 JSON，不碰切换后的内存列表
-        List<Diary> saved = readDiaries(aid);
-        saved.add(d);
-        writeDiaries(aid, saved);
-        // 写的是指定存档；若它还是当前存档，顺手刷新内存快照，别留下过期数据
-        if (archive == activeArch) {
-            diaries.clear();
-            diaries.addAll(saved);
-        }
-        // 写完才推进锚点，失败时不推进
-        prefs.edit().putInt(anchorKey, totalMsgs).apply();
-
-        final String who = r.name;
-        final int cnt = countDiaries(who, aid);
+        final int writtenThrough = totalMsgs;
         ui.post(() -> {
-            if (archive == activeArch) bubble("narrator", "", "✎ " + who + " 写了一篇日记（" + cnt + "）", false);
+            if (isDestroyed() || !archiveIdUsed(aid)) return;
+            // 读取和写入都在主线程，导入或删除日记时不会覆盖刚生成的条目。
+            List<Diary> saved = readDiaries(aid);
+            saved.add(d);
+            writeDiaries(aid, saved);
+            prefs.edit().putInt(anchorKey, writtenThrough).apply();
+            if (aid.equals(archId(activeArch))) {
+                diaries.clear();
+                diaries.addAll(saved);
+                bubble("narrator", "", "✎ " + d.role + " 写了一篇日记（" + countDiaries(d.role, aid) + "）", false);
+            }
         });
     }
 
@@ -1309,24 +1252,27 @@ public class MainActivity extends Activity {
         HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
         // 不要写进 activeConn：那是「聊天流」的中断句柄，
         // 写日记的请求覆盖它会让返回键断错连接、聊天流反而继续跑。
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(120000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        conn.setRequestProperty("Authorization", "Bearer " + getKey());
-        byte[] payload = body.toString().getBytes("UTF-8");
-        try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            String err = readAll(conn.getErrorStream());
+        String all;
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(120000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + getKey());
+            byte[] payload = body.toString().getBytes("UTF-8");
+            try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String err = readAll(conn.getErrorStream());
+                if (err.length() > 120) err = err.substring(0, 120) + "…";
+                // 抛出去让调用方走「失败提示 + 计次补偿」；返回空串会让 401/429 完全静默
+                throw new Exception("HTTP " + code + (err.isEmpty() ? "" : " " + err));
+            }
+            all = readAll(conn.getInputStream());
+        } finally {
             conn.disconnect();
-            if (err.length() > 120) err = err.substring(0, 120) + "…";
-            // 抛出去让调用方走「失败提示 + 计次补偿」；返回空串会让 401/429 完全静默
-            throw new Exception("HTTP " + code + (err.isEmpty() ? "" : " " + err));
         }
-        String all = readAll(conn.getInputStream());
-        conn.disconnect();
         try {
             JSONObject o = new JSONObject(all);
             JSONArray ch = o.optJSONArray("choices");
@@ -1362,22 +1308,18 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (Exception ignored) { }
+        final int sanLevel = sanitizeLevel();
         for (JSONObject o : snapshot) {
             String who = o.optString("who", "assistant");
             if ("narrator".equals(who)) continue;
             String nm = o.optString("name", "");
-            // 只净化发给模型的副本，让角色照着自己写得好的句子往下接
-            final int sanLevel = sanitizeLevel();
             final boolean isUser = "user".equals(who);
-            String body = sanitizeForContext(o.optString("content", ""), sanLevel);
-            if (TextUtils.isEmpty(body)) {
-                // 用户的发言永远不丢：丢了上下文就断了，宁可原样发
-                if (!isUser) continue;
-                body = o.optString("content", "");
+            String body = o.optString("content", "");
+            if (!isUser) {
+                if (dropWholeTurn(body, sanLevel)) continue;
+                body = sanitizeForContext(body, sanLevel);
+                if (TextUtils.isEmpty(body)) continue;
             }
-            // 密集档：这条本来就几乎全是口癖，整条不发，别让模型照着学。
-            // 只作用于角色/旁白，用户自己说的话一律保留。
-            if (!isUser && dropWholeTurn(o.optString("content", ""), sanLevel)) continue;
             JSONObject m = new JSONObject();
             if ("user".equals(who)) {
                 // 用户发言也带名字，否则群聊里分不清对谁说的
@@ -1521,9 +1463,11 @@ public class MainActivity extends Activity {
     }
 
     /** 逐轮模式：叫某一个人说话。 */
-    private void speakOne(Role r, List<Role> turnCast, int generation) throws Exception {
+    private void speakOne(Role r, List<Role> turnCast, int archive, int generation) throws Exception {
         final String who = r.name;
-        ui.post(() -> showTyping(who));
+        ui.post(() -> {
+            if (generation == requestGeneration) showTyping(who);
+        });
 
         StringBuilder sb = new StringBuilder();
         sb.append("你正在一个多人聊天的群里，现在轮到你说话。\n");
@@ -1533,7 +1477,6 @@ public class MainActivity extends Activity {
             sb.append(turnCast.get(i).name);
         }
         sb.append("\n\n");
-        final int archive = activeArch;
         String world = getWorld(archive);
         if (!TextUtils.isEmpty(world)) sb.append("\u3010\u4e16\u754c\u89c2\u3011\n").append(world).append("\n\n");
         sb.append(buildMeBlock(archive));
@@ -1564,7 +1507,7 @@ public class MainActivity extends Activity {
 
         final StringBuilder acc = new StringBuilder();
         final TextView[] holder = new TextView[1];
-        streamRequest(body, piece -> {
+        streamRequest(body, generation, piece -> {
             acc.append(piece);
             final String snap = acc.toString();
             ui.post(() -> {
@@ -1580,15 +1523,17 @@ public class MainActivity extends Activity {
             });
         });
 
-        final String answer = stripNulls(acc.toString().trim());
+        final String answer = acc.toString().trim();
         ui.post(() -> {
             if (generation != requestGeneration) return;
             removeTyping();
             if (answer.isEmpty()) {
+                renderLog();
                 bubble("narrator", "", "⚠️ " + who + " 没有返回内容", false);
             } else {
                 append("assistant", who, answer);
                 if (holder[0] != null) holder[0].setText(answer);
+                countCompletedTurn(turnCast, archive, generation);
             }
             sending = false;
         });
@@ -1600,13 +1545,14 @@ public class MainActivity extends Activity {
      *   [名字] 内容
      * 每行一个角色发言，按顺序。
      */
-    private void speakStage(List<Role> turnCast, int generation) throws Exception {
-        ui.post(() -> showTyping(""));
+    private void speakStage(List<Role> turnCast, int archive, int generation) throws Exception {
+        ui.post(() -> {
+            if (generation == requestGeneration) showTyping("");
+        });
 
         StringBuilder sb = new StringBuilder();
         sb.append("这是一个多人聊天群，你是群聊的旁白调度者。\n");
         sb.append("群里的角色：\n");
-        final int archive = activeArch;
         for (Role r : turnCast) {
             sb.append("\n【").append(r.name).append("】\n").append(r.persona).append("\n");
             // 每个角色只记得自己的日记，别人不知道他写了什么
@@ -1666,7 +1612,7 @@ public class MainActivity extends Activity {
 
         final StringBuilder acc = new StringBuilder();
         final TextView[] holder = new TextView[1];
-        streamRequest(body, piece -> {
+        streamRequest(body, generation, piece -> {
             acc.append(piece);
             final String snap = acc.toString();
             ui.post(() -> {
@@ -1682,11 +1628,12 @@ public class MainActivity extends Activity {
             });
         });
 
-        final String raw = stripNulls(acc.toString().trim());
+        final String raw = acc.toString().trim();
         ui.post(() -> {
             if (generation != requestGeneration) return;
             removeTyping();
             if (raw.isEmpty()) {
+                renderLog();
                 bubble("narrator", "", "⚠️ 没有返回内容", false);
                 sending = false;
                 return;
@@ -1706,6 +1653,7 @@ public class MainActivity extends Activity {
             }
             renderLog();
             sending = false;
+            countCompletedTurn(turnCast, archive, generation);
         });
     }
 
@@ -1755,7 +1703,7 @@ public class MainActivity extends Activity {
                 } else {
                     rest = t.substring(t.indexOf(nm) + nm.length());
                 }
-                rest = rest.replaceFirst("^[\uff1a:]", "").trim();
+                rest = rest.trim().replaceFirst("^[\uff1a:]", "").trim();
                 StringBuilder sb = new StringBuilder(rest);
                 bodies.add(sb);
             } else if (!bodies.isEmpty()) {
@@ -1794,7 +1742,7 @@ public class MainActivity extends Activity {
         // 名字： 形式（名字不超过 12 字，且不能含句号）
         int c = t.indexOf('\uff1a');
         int c2 = t.indexOf(':');
-        int idx = (c >= 0) ? c : c2;
+        int idx = c < 0 ? c2 : (c2 < 0 ? c : Math.min(c, c2));
         if (idx > 0 && idx <= 12) {
             String nm = t.substring(0, idx).trim();
             if (nm.isEmpty() || nm.length() > 12) return null;
@@ -1811,62 +1759,56 @@ public class MainActivity extends Activity {
         void on(String piece);
     }
 
-    private void streamRequest(JSONObject body, Piece cb) throws Exception {
+    private void streamRequest(JSONObject body, int generation, Piece cb) throws Exception {
         String endpoint = getBase().replaceAll("/+$", "") + "/chat/completions";
         HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-        activeConn = conn;
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(180000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        conn.setRequestProperty("Authorization", "Bearer " + getKey());
-        conn.setRequestProperty("Accept", "text/event-stream");
+        try {
+            if (!registerChatConnection(conn, generation)) return;
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(180000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + getKey());
+            conn.setRequestProperty("Accept", "text/event-stream");
 
-        byte[] payload = body.toString().getBytes("UTF-8");
-        try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
+            byte[] payload = body.toString().getBytes("UTF-8");
+            try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
 
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            String err = readAll(conn.getErrorStream());
-            throw new RuntimeException("HTTP " + code + (err.isEmpty() ? "" : " " + err));
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String err = readAll(conn.getErrorStream());
+                throw new RuntimeException("HTTP " + code + (err.isEmpty() ? "" : " " + err));
+            }
+
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if ("[DONE]".equals(data)) break;
+                    if (data.isEmpty()) continue;
+                    try {
+                        JSONObject chunk = new JSONObject(data);
+                        JSONArray ch = chunk.optJSONArray("choices");
+                        if (ch == null || ch.length() == 0) continue;
+                        JSONObject delta = ch.getJSONObject(0).optJSONObject("delta");
+                        if (delta == null) continue;
+                        // org.json 的 optString 会把 JSON null 转成字符串 "null"，
+                        // 必须先用 isNull 排除，否则会拼出 nullnullnull
+                        if (delta.isNull("content")) continue;
+                        Object cv = delta.opt("content");
+                        if (!(cv instanceof String)) continue;
+                        String piece = (String) cv;
+                        if (piece.isEmpty()) continue;
+                        cb.on(piece);
+                    } catch (Exception ignored) { }
+                }
+            }
+        } finally {
+            finishChatConnection(conn);
         }
-
-        BufferedReader br = new BufferedReader(
-                new InputStreamReader(conn.getInputStream(), "UTF-8"));
-        String line;
-        while ((line = br.readLine()) != null) {
-            if (!line.startsWith("data:")) continue;
-            String data = line.substring(5).trim();
-            if (data.isEmpty() || "[DONE]".equals(data)) continue;
-            try {
-                JSONObject chunk = new JSONObject(data);
-                JSONArray ch = chunk.optJSONArray("choices");
-                if (ch == null || ch.length() == 0) continue;
-                JSONObject delta = ch.getJSONObject(0).optJSONObject("delta");
-                if (delta == null) continue;
-                // org.json 的 optString 会把 JSON null 转成字符串 "null"，
-                // 必须先用 isNull 排除，否则会拼出 nullnullnull
-                if (delta.isNull("content")) continue;
-                Object cv = delta.opt("content");
-                if (!(cv instanceof String)) continue;
-                String piece = (String) cv;
-                if (piece.isEmpty()) continue;
-                cb.on(piece);
-            } catch (Exception ignored) { }
-        }
-        br.close();
-        conn.disconnect();
-    }
-
-
-    /** 清理残留的 "null" 字面量（旧版 optString 隐患保底）。 */
-    private static String stripNulls(String s) {
-        if (s == null || s.isEmpty()) return "";
-        String t = s;
-        while (t.startsWith("null")) t = t.substring(4).trim();
-        while (t.endsWith("null")) t = t.substring(0, t.length() - 4).trim();
-        return t.replace("nullnull", "");
     }
 
     private static String readAll(InputStream in) {
@@ -2084,17 +2026,17 @@ public class MainActivity extends Activity {
                     if (sending) { toast("还在回复中…"); return; }
                     if (diaryBusy) { toast("正在写日记…"); return; }
                     diaryBusy = true;
-                    diaryArchive = activeArch;
-                    final int aid = activeArch;
+                    final int archive = activeArch;
+                    final String aid = archId(archive);
                     final int generation = requestGeneration;
                     final String who = r.name;
                     ui.post(() -> showTyping(who + " 正在写日记"));
                     new Thread(() -> {
                         try {
-                            writeDiary(r, aid);
+                            writeDiary(r, archive, aid);
                         } catch (final Exception e) {
                             ui.post(() -> {
-                                if (generation == requestGeneration && aid == activeArch)
+                                if (generation == requestGeneration && aid.equals(archId(activeArch)))
                                     bubble("narrator", "", "⚠️ 写日记失败：" + e.getMessage(), false);
                             });
                         } finally {
@@ -2102,9 +2044,8 @@ public class MainActivity extends Activity {
                                 // 只清自己那行「正在写日记」；若期间用户发了消息
                                 // generation 已变，那行已被新请求接管，不能碰。
                                 if (generation == requestGeneration) removeTyping();
+                                diaryBusy = false;
                             });
-                            diaryBusy = false;
-                            diaryArchive = -1;
                         }
                     }).start();
                 })
@@ -2119,6 +2060,7 @@ public class MainActivity extends Activity {
                 .setMessage("清空后角色就失去这些回忆，不可恢复。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
+                    if (diaryBusy) { toast("正在写日记，稍后再清空"); return; }
                     // 直接清存储，再同步内存，避免写回旧快照
                     writeDiaries(archId(activeArch), new ArrayList<Diary>());
                     diaries.clear();
@@ -2916,14 +2858,18 @@ public class MainActivity extends Activity {
                 .setTitle("设置")
                 .setView(wrapper)
                 .setNeutralButton("清空记录", (d, w) -> {
-                    requestGeneration++;
-                    if (activeConn != null) {
-                        HttpURLConnection old = activeConn;
-                        new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-                    }
-                    sending = false;
+                    if (diaryBusy) { toast("正在写日记，稍后再清空"); return; }
+                    cancelChat();
                     log.clear();
                     saveLog();
+                    String aid = archId(activeArch);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    for (Role r : cast) {
+                        r.sinceDiary = 0;
+                        editor.remove("diaryAnchor_" + aid + "_" + r.name);
+                    }
+                    editor.apply();
+                    saveCast();
                     renderLog();
                     toast("已清空聊天记录");
                 })
@@ -2985,27 +2931,43 @@ public class MainActivity extends Activity {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        // 实例销毁后，在途线程的 ui.post 回调和 responseGeneration 都属于这个旧实例：
-        // 必须先失效，否则 recreate() 后旧实例还会把回复写回存储，覆盖新实例的数据。
-        requestGeneration++;
-        ui.removeCallbacksAndMessages(null);
-        if (activeConn != null) {
-            try { activeConn.disconnect(); } catch (Exception ignored) { }
+    private boolean registerChatConnection(HttpURLConnection conn, int generation) {
+        synchronized (chatConnectionLock) {
+            if (generation != requestGeneration) return false;
+            activeConn = conn;
+            return true;
+        }
+    }
+
+    private void finishChatConnection(HttpURLConnection conn) {
+        synchronized (chatConnectionLock) {
+            if (activeConn == conn) activeConn = null;
+        }
+        conn.disconnect();
+    }
+
+    private void cancelChat() {
+        final HttpURLConnection old;
+        synchronized (chatConnectionLock) {
+            requestGeneration++;
+            old = activeConn;
             activeConn = null;
         }
         sending = false;
+        if (old != null) new Thread(old::disconnect).start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelChat();
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (sending && activeConn != null) {
-            requestGeneration++;
-            HttpURLConnection old = activeConn;
-            new Thread(() -> { try { old.disconnect(); } catch (Exception ignored) { } }).start();
-            sending = false;
+        if (sending) {
+            cancelChat();
             // 回调会因 generation 变化全部作废，没人再收尾：必须自己清掉「正在输入」
             // 和未提交的半截回复，否则它会一直挂在列表底部。
             removeTyping();
