@@ -13,6 +13,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 public final class ChatApi {
     private ChatApi() {}
@@ -24,6 +25,52 @@ public final class ChatApi {
     public static String string(JSONObject object, String key) {
         Object value = object.opt(key);
         return value instanceof String ? (String) value : "";
+    }
+
+    public static String lastUserMessage(List<JSONObject> messages) {
+        if (messages.isEmpty()) return "";
+        JSONObject latest = messages.get(messages.size() - 1);
+        String who = string(latest, "who");
+        if (who.isEmpty()) who = string(latest, "role");
+        return "user".equals(who) ? string(latest, "content") : "";
+    }
+
+    /** Uses a fixed prompt and returns only a diagnostic label, never the response body. */
+    public static String testConnection(String base, String key, String model) {
+        if (!isValidBase(base)) return "服务地址无效，请检查 Base URL";
+        if (key.isEmpty()) return "请先填写 API Key";
+        try {
+            JSONObject message = new JSONObject().put("role", "user").put("content", "Reply with OK.");
+            JSONObject body = new JSONObject().put("model", model).put("stream", false)
+                    .put("max_tokens", 16).put("messages", new JSONArray().put(message));
+            String reply = new Request(base, key).execute(body, null, 10_000, 15_000, true);
+            return reply.isEmpty() ? "服务已响应，但没有返回可用回复" : "连接成功，模型已返回回复";
+        } catch (HttpError e) {
+            switch (e.status) {
+                case 401:
+                case 403: return "鉴权失败，请检查 API Key 和模型权限（HTTP " + e.status + "）";
+                case 404: return "接口或模型未找到，请检查地址和模型名称（HTTP 404）";
+                case 429: return "服务限流或用量已达上限（HTTP 429）";
+                default:
+                    if (e.status >= 500) return "模型服务暂时出错（HTTP " + e.status + "）";
+                    return "服务拒绝了测试请求，请检查模型和服务配置（HTTP " + e.status + "）";
+            }
+        } catch (java.net.SocketTimeoutException e) {
+            return "连接或读取超时";
+        } catch (java.net.UnknownHostException e) {
+            return "无法解析服务地址";
+        } catch (Exception e) {
+            return "连接失败或响应格式不兼容";
+        }
+    }
+
+    private static final class HttpError extends IOException {
+        final int status;
+
+        HttpError(int status, String detail) {
+            super("HTTP " + status + (detail.isEmpty() ? "" : " " + detail));
+            this.status = status;
+        }
     }
 
     public static boolean isValidBase(String base) {
@@ -74,6 +121,11 @@ public final class ChatApi {
         }
 
         public String execute(JSONObject body, Progress progress) throws Exception {
+            return execute(body, progress, 20_000, progress == null ? 120_000 : 180_000, false);
+        }
+
+        private String execute(JSONObject body, Progress progress, int connectTimeout, int readTimeout,
+                               boolean diagnostic) throws Exception {
             boolean streaming = progress != null;
             HttpURLConnection conn = (HttpURLConnection) endpoint(base).openConnection();
             try {
@@ -83,8 +135,8 @@ public final class ChatApi {
                 }
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("POST");
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(streaming ? 180000 : 120000);
+                conn.setConnectTimeout(connectTimeout);
+                conn.setReadTimeout(readTimeout);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 if (!key.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + key);
@@ -97,11 +149,12 @@ public final class ChatApi {
                 }
                 int status = conn.getResponseCode();
                 if (status < 200 || status >= 300) {
+                    if (diagnostic) throw new HttpError(status, "");
                     String detail = "";
                     try (InputStream error = conn.getErrorStream()) {
                         if (error != null) detail = readPreview(error);
                     } catch (IOException ignored) { }
-                    throw new IOException("HTTP " + status + (detail.isEmpty() ? "" : " " + detail));
+                    throw new HttpError(status, detail);
                 }
                 try (BufferedReader in = new BufferedReader(new InputStreamReader(
                         conn.getInputStream(), StandardCharsets.UTF_8))) {

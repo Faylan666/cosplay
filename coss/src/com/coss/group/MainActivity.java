@@ -27,8 +27,10 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.DiaryMemory;
 import com.cos.common.DiaryReply;
 import com.cos.common.DiaryText;
 import com.cos.common.TextFiles;
@@ -113,6 +115,8 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_SCENE = 2002;
     private static final int REQ_PICK_DIARY = 2003;
     private static final int REQ_EXPORT_DIARY = 2004;
+    private static final int REQ_EXPORT_ARCHIVE = 2005;
+    private static final int REQ_IMPORT_ARCHIVE = 2006;
 
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -133,6 +137,7 @@ public class MainActivity extends Activity {
     private TextView castBar;
     private View typingRow;
     private View previewRow;
+    private View retryRow;
 
     private ChatApi.Request chatRequest;
     private ChatApi.Request diaryRequest;
@@ -150,6 +155,7 @@ public class MainActivity extends Activity {
 
     private boolean roundRobin = true;      // true=逐轮模式，false=台前模式
     private int     roundCursor = 0;
+    private Role queuedSpeaker;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -187,6 +193,7 @@ public class MainActivity extends Activity {
         int color;
         /** 未读入回忆前该角色积累的对话条数，用于判断要不要写日记。 */
         int sinceDiary = 0;
+        boolean muted;
 
         JSONObject toJson() {
             try {
@@ -195,6 +202,7 @@ public class MainActivity extends Activity {
                 o.put("persona", persona);
                 o.put("color", color);
                 o.put("sinceDiary", sinceDiary);
+                if (muted) o.put("muted", true);
                 return o;
             } catch (Exception e) { return new JSONObject(); }
         }
@@ -205,12 +213,17 @@ public class MainActivity extends Activity {
             r.persona = o.optString("persona", "");
             r.color = o.optInt("color", ROLE_DEFAULT_COLOR);
             r.sinceDiary = o.optInt("sinceDiary", 0);
+            r.muted = o.optBoolean("muted");
             return r;
         }
     }
 
     /** 一条日记。字段对齐原版导出格式。 */
-    static class Diary {
+    static class Diary implements DiaryMemory.Entry {
+        int memoryMode = DiaryMemory.RECENT;
+
+        @Override public int memoryMode() { return memoryMode; }
+
         String role = "";       // 谁写的
         String date = "";       // yyyy-MM-dd
         String time = "";       // HH:mm:ss
@@ -225,6 +238,7 @@ public class MainActivity extends Activity {
                 o.put("time", time);
                 o.put("content", content);
                 o.put("mood", mood);
+                if (memoryMode != DiaryMemory.RECENT) o.put("memoryMode", memoryMode);
                 return o;
             } catch (Exception e) { return new JSONObject(); }
         }
@@ -236,6 +250,7 @@ public class MainActivity extends Activity {
             d.time = o.optString("time", "");
             d.content = o.optString("content", "");
             d.mood = o.optString("mood", "");
+            d.memoryMode = DiaryMemory.normalize(o.optInt("memoryMode"));
             return d;
         }
     }
@@ -352,6 +367,7 @@ public class MainActivity extends Activity {
         // 新建存档会切走 activeArch：在途回复若不在这里失效，回调会通过
         // generation 校验并把内容写进新存档（串档）。这里必须和 switchArchive 一样收口。
         cancelChat();
+        queuedSpeaker = null;
         saveCast(); saveLog();
         JSONObject a = new JSONObject();
         try {
@@ -408,16 +424,18 @@ public class MainActivity extends Activity {
 
     private void showArchiveMenu() {
         final int n = archives.length();
-        final String[] items = new String[n + 1];
+        final String[] items = new String[n + 2];
         for (int i = 0; i < n; i++) {
             items[i] = (i == activeArch ? "\u25cf " : "\u25cb ") + archTitle(i)
                      + "\uff08" + archCount(i) + " \u6761\uff09";
         }
         items[n] = "\uff0b \u65b0\u5efa\u5b58\u6863";
+        items[n + 1] = "备份 / 恢复存档";
         newDialog()
                 .setTitle("\u5b58\u6863")
                 .setItems(items, (d, which) -> {
                     if (which == n) addArchive("\u5b58\u6863 " + (archives.length() + 1));
+                    else if (which == n + 1) showArchiveBackup();
                     else if (which == activeArch) archiveActions(which);
                     else switchArchive(which);
                 })
@@ -616,6 +634,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadCast() {
+        queuedSpeaker = null;
         cast.clear();
         cast.addAll(readCast(archName()));
     }
@@ -667,13 +686,32 @@ public class MainActivity extends Activity {
         return recentDiaries(role, n, activeArch);
     }
     private List<Diary> recentDiaries(String role, int n, int archive) {
-        List<Diary> hit = new ArrayList<>();
-        List<Diary> snapshot = readDiaries(archId(archive));
-        for (int i = snapshot.size() - 1; i >= 0 && hit.size() < n; i--) {
-            Diary d = snapshot.get(i);
-            if (role.equals(d.role)) hit.add(0, d);
+        List<Diary> entries = new ArrayList<>();
+        for (Diary d : readDiaries(archId(archive))) {
+            if (role.equals(d.role)) entries.add(d);
         }
-        return hit;
+        return DiaryMemory.select(entries, n);
+    }
+
+    private void showMemoryPreview() {
+        if (cast.isEmpty()) { toast("先添加角色"); return; }
+        String[] names = new String[cast.size()];
+        for (int i = 0; i < names.length; i++) names[i] = cast.get(i).name;
+        newDialog().setTitle("查看谁的记忆？")
+                .setItems(names, (dialog, which) -> {
+                    List<Diary> selected = recentDiaries(names[which], prefs.getInt("memoryCount", 5), activeArch);
+                    StringBuilder preview = new StringBuilder();
+                    for (Diary d : selected) {
+                        preview.append(diaryLabel(d)).append('\n')
+                                .append(DiaryMemory.excerpt(d.content, roundRobin ? 600 : 400)).append("\n\n");
+                    }
+                    newDialog().setTitle("「" + names[which] + "」的记忆预览")
+                            .setMessage(preview.length() == 0 ? "当前设置下没有会发送的日记" : preview.toString().trim())
+                            .setPositiveButton("关闭", null)
+                            .show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 把日记整理成可塞进 prompt 的回忆块。 */
@@ -846,8 +884,12 @@ public class MainActivity extends Activity {
         sendBtn = new ImageButton(this);
         sendBtn.setBackground(round(C_PRIMARY, dp(20), 0));
         sendBtn.setImageDrawable(new SendIcon(isDarkMode() ? 0xFF14161B : 0xFFFFFFFF));
-        sendBtn.setContentDescription("发送消息");
-        sendBtn.setOnClickListener(v -> onSend());
+        sendBtn.setContentDescription("发送消息，长按重试最后一条回复");
+        sendBtn.setOnClickListener(v -> sendReply(false));
+        sendBtn.setOnLongClickListener(v -> {
+            sendReply(true);
+            return true;
+        });
         inputBar.addView(sendBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         root.addView(inputBar, new LinearLayout.LayoutParams(
@@ -889,7 +931,12 @@ public class MainActivity extends Activity {
         sb.append(roundRobin ? "逐轮" : "台前").append(" · 在场：");
         for (int i = 0; i < cast.size(); i++) {
             if (i > 0) sb.append("、");
-            sb.append(cast.get(i).name);
+            Role role = cast.get(i);
+            sb.append(role.name);
+            if (role.muted) sb.append("（静音）");
+        }
+        if (queuedSpeaker != null && cast.contains(queuedSpeaker)) {
+            sb.append(" · 下一位：").append(queuedSpeaker.name);
         }
         castBar.setText(sb.toString());
     }
@@ -930,6 +977,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderLog() {
+        retryRow = null;
         removePreview();
         removeTyping();
         msgContainer.removeAllViews();
@@ -1044,38 +1092,53 @@ public class MainActivity extends Activity {
 
     // ================= 发送 =================
 
-    private void onSend() {
+    private void offerRetry() {
+        if (ChatApi.lastUserMessage(log).isEmpty()) return;
+        if (retryRow != null) msgContainer.removeView(retryRow);
+        android.widget.Button button = new android.widget.Button(this);
+        button.setText("重试回复");
+        button.setOnClickListener(v -> sendReply(true));
+        retryRow = button;
+        msgContainer.addView(button);
+        scrollToBottom();
+    }
+
+    private void sendReply(boolean retry) {
         if (sending) { toast("还在回复中…"); return; }
-        String text = input.getText().toString().trim();
-        if (text.isEmpty()) return;
+        String text = retry ? ChatApi.lastUserMessage(log) : input.getText().toString().trim();
+        if (text.isEmpty()) {
+            if (retry) toast("没有可以重试的用户消息");
+            return;
+        }
         if (getKey().isEmpty()) { showSettings(); return; }
         if (cast.isEmpty()) { toast("先添加角色"); showCastMenu(); return; }
 
-        Role speaker = null;
-        int firstMention = Integer.MAX_VALUE;
-        for (Role role : cast) {
-            int at = text.indexOf("@" + role.name);
-            if (at >= 0 && (at < firstMention
-                    || (at == firstMention && role.name.length() > speaker.name.length()))) {
-                firstMention = at;
-                speaker = role;
-            }
-        }
+        List<Role> turnCast = new ArrayList<>();
+        for (Role role : cast) if (!role.muted) turnCast.add(role);
+        if (turnCast.isEmpty()) { toast("所有成员都已静音"); return; }
+
+        Role requestedSpeaker = turnCast.contains(queuedSpeaker) ? queuedSpeaker : null;
+        Role speaker = requestedSpeaker == null ? findMention(text, turnCast) : requestedSpeaker;
         int nextCursor = roundCursor;
         if (speaker == null && roundRobin) {
-            int index = roundCursor % cast.size();
+            int index = nextRoundRobinIndex();
             speaker = cast.get(index);
             nextCursor = (index + 1) % cast.size();
         }
 
-        List<Role> turnCast = new ArrayList<>(cast);
         String who = speaker == null ? null : speaker.name;
         String aid = archName();
         int generation = ++requestGeneration;
-        input.setText("");
-        if (log.isEmpty()) msgContainer.removeAllViews();
-        append("user", "", text);
-        bubble("user", "", text, false);
+        if (retryRow != null) msgContainer.removeView(retryRow);
+        retryRow = null;
+        if (retry) {
+            renderLog();
+        } else {
+            input.setText("");
+            if (log.isEmpty()) msgContainer.removeAllViews();
+            append("user", "", text);
+            bubble("user", "", text, false);
+        }
         showTyping(who == null ? "" : who);
         try {
             JSONObject body = speaker == null ? buildStageBody(turnCast) : buildSpeakerBody(speaker, turnCast);
@@ -1083,11 +1146,39 @@ public class MainActivity extends Activity {
             chatRequest = request;
             sending = true;
             final int cursor = nextCursor;
-            new Thread(() -> runTurn(request, body, who, generation, aid, cursor)).start();
+            String fallbackSpeaker = turnCast.get(0).name;
+            boolean streamPreview = who != null || turnCast.size() == cast.size();
+            new Thread(() -> runTurn(request, body, who, generation, aid, cursor,
+                    requestedSpeaker, fallbackSpeaker, streamPreview)).start();
         } catch (Exception e) {
             removeTyping();
             bubble("narrator", "", "⚠️ " + e.getMessage(), false);
+            offerRetry();
         }
+    }
+
+    private Role findMention(String text, List<Role> candidates) {
+        Role speaker = null;
+        int firstMention = -1;
+        for (Role role : candidates) {
+            if (role.name.isEmpty()) continue;
+            int at = text.indexOf("@" + role.name);
+            if (at < 0) continue;
+            if (speaker == null || at < firstMention
+                    || (at == firstMention && role.name.length() > speaker.name.length())) {
+                firstMention = at;
+                speaker = role;
+            }
+        }
+        return speaker;
+    }
+
+    private int nextRoundRobinIndex() {
+        for (int offset = 0; offset < cast.size(); offset++) {
+            int index = (roundCursor + offset) % cast.size();
+            if (!cast.get(index).muted) return index;
+        }
+        throw new IllegalStateException("没有可发言的成员");
     }
 
     private boolean isCurrent(int generation, String aid) {
@@ -1096,11 +1187,12 @@ public class MainActivity extends Activity {
     }
 
     private void runTurn(ChatApi.Request request, JSONObject body, String who, int generation,
-                         String aid, int nextCursor) {
+                         String aid, int nextCursor, Role requestedSpeaker, String fallbackSpeaker,
+                         boolean streamPreview) {
         final TextView[] preview = {null};
         try {
             String answer = request.execute(body, text -> ui.post(() -> {
-                if (!isCurrent(generation, aid)) return;
+                if (!streamPreview || !isCurrent(generation, aid)) return;
                 removeTyping();
                 if (previewRow == null) {
                     previewRow = bubble("assistant", who == null ? "" : who, text, true);
@@ -1118,19 +1210,32 @@ public class MainActivity extends Activity {
                 removePreview();
                 if (answer.isEmpty()) {
                     bubble("narrator", "", "⚠️ 模型没有返回内容", false);
+                    offerRetry();
                     return;
                 }
                 if (who != null) {
                     showReply("assistant", who, answer);
                 } else {
                     List<String[]> lines = parseStage(answer);
-                    if (lines.isEmpty()) showReply("assistant", cast.get(0).name, answer);
+                    boolean posted = lines.isEmpty();
+                    if (posted) showReply("assistant", fallbackSpeaker, answer);
                     for (String[] line : lines) {
                         if ("__narrator__".equals(line[0])) showReply("narrator", "", line[1]);
+                        else if (isMuted(line[0])) continue;
                         else showReply("assistant", line[0], line[1]);
+                        posted = true;
+                    }
+                    if (!posted) {
+                        bubble("narrator", "", "⚠️ 模型只返回了静音成员的发言", false);
+                        offerRetry();
+                        return;
                     }
                 }
                 roundCursor = cast.isEmpty() ? 0 : nextCursor % cast.size();
+                if (requestedSpeaker != null && requestedSpeaker == queuedSpeaker) {
+                    queuedSpeaker = null;
+                    refreshCastBar();
+                }
                 scrollToBottom();
                 maybeAutoDiary();
             });
@@ -1142,6 +1247,7 @@ public class MainActivity extends Activity {
                 removeTyping();
                 removePreview();
                 bubble("narrator", "", "⚠️ 请求失败：" + e.getMessage(), false);
+                offerRetry();
             });
         }
     }
@@ -1166,6 +1272,7 @@ public class MainActivity extends Activity {
         int every = prefs.getInt("diaryEvery", 6);
         List<Role> due = new ArrayList<>();
         for (Role role : cast) {
+            if (role.muted) continue;
             role.sinceDiary++;
             if (role.sinceDiary >= every) due.add(role);
         }
@@ -1574,6 +1681,9 @@ public class MainActivity extends Activity {
         sb.append("5. 发言人必须是上面列出的角色、场景中出现的人物、或者「旁白」。\n");
         sb.append("6. 历史记录里每句都是「名字：内容」，用户的发言标为「我：……」。\n");
         sb.append("7. 如果用户点名了某个角色，优先让他接话。\n");
+        for (Role role : cast) {
+            if (role.muted) sb.append("角色「").append(role.name).append("」暂不发言。\n");
+        }
         sb.append("8. 每个人说话的句式和节奏都不一样，别让几个人听起来像同一个人。\n");
         sb.append("9. 让发言贴着此刻的具体处境走：刚才发生了什么、谁手里在做什么。\n");
 
@@ -1713,6 +1823,7 @@ public class MainActivity extends Activity {
                 "\u4ece\u6587\u4ef6\u5bfc\u5165\u65e5\u8bb0",
                 "\u5bfc\u51fa\u65e5\u8bb0\uff08txt\uff09",
                 "\u53d1\u8a00\u6a21\u5f0f\uff1a" + (roundRobin ? "\u9010\u8f6e" : "\u53f0\u524d") + "\uff08\u70b9\u6b64\u5207\u6362\uff09",
+                "预览发送给模型的记忆",
                 "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0"
         };
         newDialog()
@@ -1723,6 +1834,7 @@ public class MainActivity extends Activity {
                     else if (which == 2) pickDiaryFile();
                     else if (which == 3) exportDiaries();
                     else if (which == 4) showModeMenu();
+                    else if (which == 5) showMemoryPreview();
                     else confirmClearDiaries();
                 })
                 .setNegativeButton("\u5173\u95ed", null)
@@ -1748,11 +1860,14 @@ public class MainActivity extends Activity {
             if (body.length() > 20) body = body.substring(0, 20) + "…";
             sb.append(" · ").append(body.isEmpty() ? "（无内容）" : body);
         }
+        if (d.memoryMode == DiaryMemory.PINNED) sb.append(" · 已固定");
+        if (d.memoryMode == DiaryMemory.EXCLUDED) sb.append(" · 已排除");
         return sb.toString();
     }
 
     private void viewDiaries() {
-        List<Diary> latest = readDiaries(archId(activeArch));
+        String id = archName();
+        List<Diary> latest = readDiaries(id);
         if (latest.isEmpty()) { toast("还没有日记"); return; }
         final List<Diary> rev = new ArrayList<>();
         for (int i = latest.size() - 1; i >= 0; i--) rev.add(latest.get(i));
@@ -1777,7 +1892,7 @@ public class MainActivity extends Activity {
             row.setPadding(dp(18), 0, dp(18), 0);
             row.setClickable(true);
             if (hasRipple && ripple.resourceId != 0) row.setBackgroundResource(ripple.resourceId);
-            row.setOnClickListener(v -> showDiaryDetail(rev.get(which)));
+            row.setOnClickListener(v -> showDiaryDetail(id, latest.size() - 1 - which, rev.get(which)));
             col.addView(row, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
             if (i < rev.size() - 1) {
@@ -1824,29 +1939,33 @@ public class MainActivity extends Activity {
     }
 
     /** 单篇日记详情。删除按内容匹配定位，不用打开列表时的下标（删过一篇后下标会错位）。 */
-    private void showDiaryDetail(final Diary x) {
-        newDialog()
-                .setTitle(diaryLabel(x))
-                .setMessage(x.content)
+    private void showDiaryDetail(String id, int index, Diary entry) {
+        String[] options = {"按最近顺序", "固定到记忆", "排除出记忆"};
+        newDialog().setTitle(diaryLabel(entry))
+                .setMessage(entry.content)
                 .setPositiveButton("关闭", null)
-                .setNeutralButton("删除", (dd, w) -> {
-                    // 用内容匹配定位，而不是打开列表时的下标：
-                    // 删除后其余条目的下标会左移，再用旧下标会删错篇。
-                    List<Diary> cur = readDiaries(archId(activeArch));
-                    int at = -1;
-                    for (int i = 0; i < cur.size(); i++) {
-                        if (sameDiary(cur.get(i), x)) { at = i; break; }
-                    }
-                    if (at < 0) {
-                        toast("日记已变化，请重新打开");
-                        return;
-                    }
-                    cur.remove(at);
-                    writeDiaries(archId(activeArch), cur);
-
-                    toast("已删除");
-                })
+                .setNeutralButton("记忆设置", (dialog, which) -> newDialog()
+                        .setTitle("这篇日记如何进入记忆")
+                        .setSingleChoiceItems(options, entry.memoryMode, (choice, mode) -> {
+                            updateDiary(id, index, entry, mode);
+                            choice.dismiss();
+                        })
+                        .setNegativeButton("取消", null)
+                        .show())
+                .setNegativeButton("删除", (dialog, which) -> updateDiary(id, index, entry, -1))
                 .show();
+    }
+
+    private void updateDiary(String id, int index, Diary entry, int mode) {
+        List<Diary> latest = readDiaries(id);
+        if (index < 0 || index >= latest.size() || !sameDiary(latest.get(index), entry)) {
+            toast("日记已变化，请重新打开");
+            return;
+        }
+        if (mode < 0) latest.remove(index);
+        else latest.get(index).memoryMode = mode;
+        writeDiaries(id, latest);
+        toast(mode < 0 ? "已删除" : "已更新记忆设置");
     }
 
     private void pickWriter() {
@@ -1905,12 +2024,30 @@ public class MainActivity extends Activity {
         final Role r = cast.get(idx);
         newDialog()
                 .setTitle(r.name)
-                .setItems(new String[]{"查看 / 编辑人设", "移出群聊"}, (d, which) -> {
-                    if (which == 0) editRole(idx);
-                    else {
+                .setItems(new String[]{"查看 / 编辑人设", r.muted ? "取消静音" : "静音",
+                        queuedSpeaker == r ? "取消指定下一位" : "指定为下一位发言", "移出群聊"}, (d, which) -> {
+                    if (!cast.contains(r)) return;
+                    if (which == 0) {
+                        editRole(cast.indexOf(r));
+                    } else if (which == 1) {
+                        boolean wasSending = sending;
+                        cancelChat();
+                        r.muted = !r.muted;
+                        if (r.muted && queuedSpeaker == r) queuedSpeaker = null;
+                        saveCast();
+                        refreshCastBar();
+                        renderLog();
+                        if (wasSending) offerRetry();
+                    } else if (which == 2) {
+                        if (sending) { toast("当前回复结束后再指定"); return; }
+                        if (r.muted) { toast("请先取消静音"); return; }
+                        queuedSpeaker = queuedSpeaker == r ? null : r;
+                        refreshCastBar();
+                    } else {
                         cancelChat();
                         cancelDiary(archName());
-                        cast.remove(idx);
+                        cast.remove(r);
+                        if (queuedSpeaker == r) queuedSpeaker = null;
                         if (!cast.isEmpty()) roundCursor %= cast.size();
                         else roundCursor = 0;
                         saveCast();
@@ -2000,6 +2137,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isMuted(String name) {
+        for (Role role : cast) if (role.muted && role.name.equals(name)) return true;
+        return false;
+    }
+
     private boolean hasRole(String name) {
         for (Role role : cast) if (role.name.equals(name)) return true;
         return false;
@@ -2035,6 +2177,96 @@ public class MainActivity extends Activity {
         intent.setType("*/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         launchDocument(Intent.createChooser(intent, label), request, id);
+    }
+
+    private void showArchiveBackup() {
+        newDialog()
+                .setTitle("备份 / 恢复存档")
+                .setItems(new String[]{"导出当前存档", "从备份恢复为新存档"}, (dialog, which) -> {
+                    if (which == 0) {
+                        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("application/json");
+                        String filename = archTitle(activeArch).replaceAll("[/\\\\:*?\"<>|]", "_");
+                        intent.putExtra(Intent.EXTRA_TITLE, "coss-" + filename + "-backup.json");
+                        launchDocument(intent, REQ_EXPORT_ARCHIVE, archId(activeArch));
+                    } else {
+                        pickDocument(REQ_IMPORT_ARCHIVE, null, "选择存档备份");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void writeArchiveBackup(Uri uri, String id) {
+        int index = 0;
+        while (index < archives.length() && !archId(index).equals(id)) index++;
+        if (index == archives.length()) { toast("原存档已不存在"); return; }
+        final JSONObject backup;
+        try {
+            backup = ArchiveBackup.capture("coss", archives.getJSONObject(index), prefs, id);
+        } catch (org.json.JSONException e) {
+            toast("无法读取要备份的存档：" + e.getMessage());
+            return;
+        }
+        new Thread(() -> {
+            String message;
+            try {
+                byte[] data = backup.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                if (data.length > TextFiles.MAX_BYTES) throw new java.io.IOException("存档超过 16 MB");
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new java.io.IOException("无法打开文件");
+                    out.write(data);
+                }
+                message = "存档已备份";
+            } catch (Exception e) {
+                message = "备份失败：" + e.getMessage();
+            }
+            final String status = message;
+            ui.post(() -> { if (!isDestroyed()) toast(status); });
+        }).start();
+    }
+
+    private void readArchiveBackup(Uri uri) {
+        new Thread(() -> {
+            final JSONObject backup;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                backup = ArchiveBackup.parse(TextFiles.read(in), "coss");
+            } catch (Exception e) {
+                ui.post(() -> { if (!isDestroyed()) toast("无法导入备份：" + e.getMessage()); });
+                return;
+            }
+            ui.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                String name = emptyTo(ChatApi.string(backup, "name"), "存档");
+                int messages = backup.optJSONArray("messages").length();
+                int diaries = backup.optJSONArray("diaries").length();
+                JSONArray roles = backup.optJSONArray("roles");
+                String summary = "「" + name + "」\n聊天 " + messages + " 条 · 日记 " + diaries + " 篇"
+                        + (roles == null ? "" : " · 成员 " + roles.length() + " 位");
+                newDialog().setTitle("恢复存档")
+                        .setMessage(summary)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("创建副本", (dialog, which) -> restoreArchiveBackup(backup, name))
+                        .show();
+            });
+        }).start();
+    }
+
+    private void restoreArchiveBackup(JSONObject backup, String name) {
+        try {
+            String id = newArchiveId();
+            JSONObject entry = new JSONObject().put("id", id).put("name", name + "（导入）");
+
+            SharedPreferences.Editor edit = prefs.edit();
+            ArchiveBackup.restore(backup, id, edit);
+            archives.put(entry);
+            edit.putString("archives", archives.toString()).apply();
+            switchArchive(archives.length() - 1);
+            toast("已创建存档副本");
+        } catch (org.json.JSONException e) {
+            toast("无法恢复存档：" + e.getMessage());
+        }
     }
 
     private void launchDocument(Intent intent, int request, String id) {
@@ -2085,6 +2317,14 @@ public class MainActivity extends Activity {
         pendingDocumentId = null;
         pendingDocumentRequest = 0;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == REQ_IMPORT_ARCHIVE) {
+            readArchiveBackup(data.getData());
+            return;
+        }
+        if (request == REQ_EXPORT_ARCHIVE) {
+            writeArchiveBackup(data.getData(), id);
+            return;
+        }
         if (id == null || !archiveIdUsed(id)) { toast("原存档已不存在"); return; }
         Uri uri = data.getData();
         if (request == REQ_EXPORT_DIARY) {
@@ -2452,6 +2692,28 @@ public class MainActivity extends Activity {
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
+        android.widget.Button testButton = new android.widget.Button(this);
+        testButton.setText("测试连接");
+        box.addView(testButton);
+        TextView connectionStatus = new TextView(this);
+        connectionStatus.setTextColor(C_TEXT_SUB);
+        connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        box.addView(connectionStatus);
+        testButton.setOnClickListener(v -> {
+            String base = emptyTo(baseEt.getText().toString(), DEF_BASE);
+            String key = keyEt.getText().toString().trim();
+            String model = emptyTo(modelEt.getText().toString(), DEF_MODEL);
+            testButton.setEnabled(false);
+            connectionStatus.setText("正在测试…");
+            new Thread(() -> {
+                String result = ChatApi.testConnection(base, key, model);
+                ui.post(() -> {
+                    if (isFinishing() || isDestroyed() || !testButton.isAttachedToWindow()) return;
+                    connectionStatus.setText(result);
+                    testButton.setEnabled(true);
+                });
+            }).start();
+        });
         final EditText memEt   = field(box, "回忆条数（每次带几篇日记，默认 5）",
                 String.valueOf(prefs.getInt("memoryCount", 5)), false);
         final EditText everyEt = field(box, "自动写日记间隔（每几轮，默认 6）",
@@ -2526,7 +2788,7 @@ public class MainActivity extends Activity {
                 baseEt.requestFocus();
                 return;
             }
-            int mem = parseInt(memEt.getText().toString(), 5, 1, 30);
+            int mem = parseInt(memEt.getText().toString(), 5, 0, 30);
             int every = parseInt(everyEt.getText().toString(), 6, 1, 100);
             prefs.edit()
                     .putString("key", keyEt.getText().toString().trim())
@@ -2636,6 +2898,7 @@ public class MainActivity extends Activity {
         if (sending) {
             cancelChat();
             renderLog();
+            offerRetry();
             toast("已中断");
             return;
         }
