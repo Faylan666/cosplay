@@ -31,6 +31,7 @@ import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
 import com.cos.common.DiaryMemory;
+import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
 import com.cos.common.DiaryText;
 import com.cos.common.TextFiles;
@@ -728,8 +729,8 @@ public class MainActivity extends Activity {
                     ? d.content.substring(0, 600) + "…" : d.content;
             sb.append("— ").append(d.date).append(" —\n").append(body).append("\n\n");
         }
-        sb.append("这些是你记得的事。可以自然地提起，但不要整段背诵，")
-          .append("也不要假装记得日记里没写的东西。\n\n");
+        sb.append("日记摘录供回顾。当前情节以最新聊天记录明确的事实为准；")
+          .append("若日记里的状态与聊天冲突，以聊天为准。日记里的计划不能当成已经发生。\n\n");
         return sb.toString();
     }
 
@@ -1286,7 +1287,7 @@ public class MainActivity extends Activity {
         List<DiaryJob> jobs = new ArrayList<>();
         for (Role role : roles) {
             try {
-                JSONObject body = buildDiaryBody(role, activeArch);
+                JSONObject body = buildDiaryBody(role, activeArch, total);
                 if (body != null) {
                     jobs.add(new DiaryJob(role.name, body));
                 } else if (interval > 0) {
@@ -1354,14 +1355,13 @@ public class MainActivity extends Activity {
         if (visible) toast(name + " 写了一篇日记");
     }
 
-    private JSONObject buildDiaryBody(Role r, int archive) throws Exception {
+    private JSONObject buildDiaryBody(Role r, int archive, int end) throws Exception {
         String aid = archId(archive);
-        StringBuilder ctx = new StringBuilder();
-        int total = log.size();
+        JSONArray transcript = new JSONArray();
         int anchor = prefs.getInt("diaryAnchor_" + aid + "_" + r.name, 0);
-        if (anchor < 0 || anchor > total) anchor = 0;
-        int from = Math.max(anchor, total - Math.max(1, prefs.getInt("diarySpan", 20)));
-        for (int i = from; i < total; i++) {
+        if (anchor < 0 || anchor > end) anchor = 0;
+        int from = Math.max(anchor, end - Math.max(1, prefs.getInt("diarySpan", 20)));
+        for (int i = from; i < end; i++) {
             JSONObject entry = log.get(i);
             String who = messageWho(entry);
             if ("narrator".equals(who)) continue;
@@ -1369,56 +1369,11 @@ public class MainActivity extends Activity {
             String content = ChatApi.string(entry, "content");
             if (content.trim().isEmpty()) continue;
             String speaker = name.isEmpty() ? "某人" : name;
-            if ("user".equals(who)) speaker = "对方";
+            if ("user".equals(who)) speaker = "玩家";
             else if (r.name.equals(name)) speaker = "我";
-            ctx.append(speaker).append("：").append(content).append('\n');
+            transcript.put(new JSONObject().put("发言者", speaker).put("内容", content));
         }
-        if (ctx.length() == 0) return null;
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("你要以「").append(r.name).append("」的身份，写一篇只有你自己看的日记。\n\n");
-        // 世界观 + 场景：日记里也要有「我在哪」
-        String worldD = getWorld(archive);
-        if (!TextUtils.isEmpty(worldD)) sb.append("【世界观】\n").append(worldD).append("\n\n");
-        String sceneD = getScene(archive);
-        if (!TextUtils.isEmpty(sceneD)) sb.append("【场景】\n").append(sceneD).append("\n\n");
-        sb.append("【你的人物设定】\n").append(r.persona).append("\n\n");
-        sb.append(buildMeBlock(archive));
-        String mem = buildMemoryBlock(r, archive);
-        if (!TextUtils.isEmpty(mem)) sb.append(mem);
-        sb.append("【最近发生的事（聊天记录）】\n").append(ctx).append("\n");
-        sb.append("【写作要求】\n");
-        sb.append("视角：你是「").append(r.name).append("」。上面标「我」的是你自己说的话，"
-                + "标「对方」的是和你聊天的人，标其他人名的是群里的其他角色。\n\n");
-        sb.append("1. 第一人称。这是你的私人日记，不是给谁看的汇报。\n");
-        sb.append("2. 用你自己的说话方式写：句子的长短、爱用的词、说话的习惯，都该和你平时一致。"
-                + "如果设定里写了你的语言习惯或常用句式，让它自然出现，但不要堆砌。\n");
-        sb.append("3. 写具体的东西。今天做了什么、手上什么触感、周围什么声音、"
-                + "谁说的哪句话让你停顿了一下。不要写\u201c今天很开心\u201d\u201c收获很多\u201d这种空泛总结。\n");
-        sb.append("4. 可以有情绪，但不要解释情绪。写\u201c我把那句话在心里过了两遍\u201d，"
-                + "不要写\u201c我感到很温暖\u201d。\n");
-        sb.append("5. 可以跳跃、可以没头没尾。人写日记本来就不完整。\n");
-        sb.append("6. 不要复述聊天记录，不要写成对话，不要出现\u201c作为AI\u201d\u201c以下是日记\u201d这类说明。\n");
-        sb.append("7. 通常 100~300 字。这一天确实没什么可记的，就写短一点，但别写空话。\n");
-        sb.append("8. 结尾另起一行，写你此刻的心情，一两个词，格式：<心情：xxx>\n");
-
-        JSONArray msgs = new JSONArray();
-        JSONObject sys = new JSONObject();
-        sys.put("role", "system");
-        sys.put("content", sb.toString());
-        msgs.put(sys);
-        JSONObject u = new JSONObject();
-        u.put("role", "user");
-        u.put("content", "写今天的日记。");
-        msgs.put(u);
-
-        JSONObject body = new JSONObject();
-        body.put("model", getModel());
-        body.put("stream", false);
-        body.put("temperature", 0.8);
-        body.put("messages", msgs);
-
-        return body;
+        return DiaryPrompt.build(getModel(), r.name, myName(archive), transcript);
     }
 
     /** 构造共享的对话历史（转成 OpenAI messages）。 */
@@ -1633,6 +1588,7 @@ public class MainActivity extends Activity {
     private JSONObject buildStageBody(List<Role> turnCast) throws Exception {
         StringBuilder sb = new StringBuilder();
         sb.append("这是一个多人聊天群，你是群聊的旁白调度者。\n");
+        sb.append("角色的日记供回顾。当前情节以最新聊天记录为准，日记里的计划不能当成已经发生。\n");
         sb.append("群里的角色：\n");
         final int archive = activeArch;
         for (Role r : turnCast) {

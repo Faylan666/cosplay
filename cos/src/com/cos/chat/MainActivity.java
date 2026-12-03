@@ -31,6 +31,7 @@ import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
 import com.cos.common.DiaryMemory;
+import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
 import com.cos.common.DiaryText;
 import com.cos.common.TextFiles;
@@ -1004,7 +1005,7 @@ public class MainActivity extends Activity {
         String sid = slotId(slotIndex);
         int total = history.size();
         try {
-            JSONObject body = buildDiaryBody(slotIndex);
+            JSONObject body = buildDiaryBody(slotIndex, total);
             if (body == null) {
                 if (interval > 0) prefs.edit().putInt("sinceDiary_" + sid, 0).apply();
                 else toast("没有新的聊天内容可写");
@@ -1054,79 +1055,27 @@ public class MainActivity extends Activity {
         if (visible) toast("写好了日记（共 " + saved.size() + " 篇）");
     }
 
-    private JSONObject buildDiaryBody(int slotIndex) throws Exception {
+    private JSONObject buildDiaryBody(int slotIndex, int end) throws Exception {
         final String sid = slotId(slotIndex);
         final int span = prefs.getInt("diarySpan", 20);
-        StringBuilder ctx = new StringBuilder();
+        JSONArray transcript = new JSONArray();
         int anchor = prefs.getInt("diaryAnchor_" + sid, 0);
-        if (anchor < 0 || anchor > history.size()) anchor = 0;
-        int from = Math.max(anchor, history.size() - Math.max(1, span));
+        if (anchor < 0 || anchor > end) anchor = 0;
+        int from = Math.max(anchor, end - Math.max(1, span));
         String mainName = slotName(slotIndex);
-        for (int i = from; i < history.size(); i++) {
+        for (int i = from; i < end; i++) {
             JSONObject entry = history.get(i);
             String content = ChatApi.string(entry, "content");
             if (content.trim().isEmpty()) continue;
             String who = ChatApi.string(entry, "who");
             String name = ChatApi.string(entry, "name");
             String speaker = "我";
-            if ("user".equals(who) || "user".equals(ChatApi.string(entry, "role"))) speaker = "对方";
+            if ("user".equals(who) || "user".equals(ChatApi.string(entry, "role"))) speaker = "玩家";
             else if ("narrator".equals(who)) speaker = "旁白";
             else if (!name.isEmpty() && !name.equals(mainName)) speaker = name;
-            ctx.append(speaker).append("：").append(content).append('\n');
+            transcript.put(new JSONObject().put("发言者", speaker).put("内容", content));
         }
-        if (ctx.length() == 0) return null;
-
-        JSONObject slot = slot(slotIndex);
-        String persona = slot == null ? "" : slot.optString("persona", "");
-        if (TextUtils.isEmpty(persona)) persona = DEF_PERSONA;
-        StringBuilder sb = new StringBuilder();
-        // 世界观 + 场景 + 人设 + 玩家 + 记忆：日记也要有「我在哪、我是谁」
-        String world = getWorld(slotIndex);
-        if (!TextUtils.isEmpty(world)) {
-            sb.append("【世界观】\n").append(world).append("\n\n");
-        }
-        String scene = getScene(slotIndex);
-        if (!TextUtils.isEmpty(scene)) {
-            sb.append("【场景】\n").append(scene).append("\n\n");
-        }
-        sb.append(persona).append("\n\n");
-        sb.append(buildMeBlock(slotIndex));
-        String mem = buildMemoryBlock(slotIndex);
-        if (!TextUtils.isEmpty(mem)) sb.append(mem);
-        sb.append("【最近发生的事（聊天记录）】\n").append(ctx).append("\n");
-        sb.append("【现在请你写一篇只有你自己看的日记】\n");
-        sb.append("视角：你是「").append(slotName(slotIndex)).append("」。上面标「我」的是你自己说的话，"
-                + "标「对方」的是和你聊天的人说的话。\n\n");
-        sb.append("写的时候注意：\n");
-        sb.append("1. 用第一人称。这是你的私人日记，不是给谁看的汇报。\n");
-        sb.append("2. 用你自己的说话方式写：句子的长短、爱用的词、说话的习惯，都该和你平时一致。"
-                + "如果设定里写了你的语言习惯、口音或常用句式，让它自然地出现在文字里，"
-                + "但不要为了显得像而堆砌。\n");
-        sb.append("3. 写具体的东西。今天做了什么活、手上什么触感、锅里什么味道、天气怎么样、"
-                + "对方哪句话让你停顿了一下。不要写\u201c今天很开心\u201d\u201c收获很多\u201d这种空泛的总结。\n");
-        sb.append("4. 可以有情绪，但不要解释情绪。写\u201c我把那句话在心里过了两遍\u201d，"
-                + "不要写\u201c我感到很温暖\u201d。\n");
-        sb.append("5. 可以跳跃、可以没头没尾、可以只写半件事。人写日记本来就不完整。\n");
-        sb.append("6. 不要复述聊天记录，不要写成对话，不要出现\u201c作为AI\u201d\u201c以下是日记\u201d这类说明。\n");
-        sb.append("7. 通常 100~300 字。这一天确实没什么可记的，就写短一点，但别写空话。\n");
-        sb.append("8. 结尾另起一行，写你此刻的心情，一两个词，格式：<心情：xxx>\n");
-
-        JSONObject body = new JSONObject();
-        body.put("model", getModel());
-        body.put("stream", false);
-        body.put("temperature", 0.8);
-        JSONArray msgs = new JSONArray();
-        JSONObject sys = new JSONObject();
-        sys.put("role", "system");
-        sys.put("content", sb.toString());
-        msgs.put(sys);
-        JSONObject u = new JSONObject();
-        u.put("role", "user");
-        u.put("content", "写今天的日记。");
-        msgs.put(u);
-        body.put("messages", msgs);
-
-        return body;
+        return DiaryPrompt.build(getModel(), mainName, myName(slotIndex), transcript);
     }
 
     private List<Diary> readDiaries(String sid) {
@@ -1456,7 +1405,8 @@ public class MainActivity extends Activity {
             sb.append("— ").append(d.date).append(" —\n")
                     .append(DiaryMemory.excerpt(d.content, 600)).append("\n\n");
         }
-        sb.append("这些是你记得的事。可以自然地提起，但不要整段背诵，也不要假装记得日记里没写的东西。\n");
+        sb.append("日记摘录供回顾。当前情节以最新聊天记录明确的事实为准；")
+          .append("若日记里的状态与聊天冲突，以聊天为准。日记里的计划不能当成已经发生。\n");
         return sb.toString();
     }
 
