@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 
 public final class DiaryText {
     private static final String SIGNATURE = "# COS 日记";
+    private static final String METADATA = "@COS 日记 ";
     private static final Pattern HEADER = Pattern.compile(
             "^(\\d{4}-\\d{2}-\\d{2}|未标日期)(?:[ T](\\d{2}:\\d{2}(?::\\d{2})?))?"
             + "(?=\\s|[·|<]|$)(.*)$");
@@ -20,28 +21,54 @@ public final class DiaryText {
 
     private DiaryText() {}
 
-    public static String export(List<JSONObject> entries) {
+    public static String detail(String date, String time, String mood, String content) {
+        StringBuilder text = new StringBuilder("记录时间：").append(date.isEmpty() ? "未标日期" : date);
+        if (!time.isEmpty()) text.append(' ').append(time);
+        if (!mood.isEmpty()) text.append("\n心情：").append(mood);
+        return text.append("\n\n").append(content).toString();
+    }
+
+    public static String export(List<JSONObject> entries) throws JSONException {
         StringBuilder out = new StringBuilder();
         for (JSONObject entry : entries) {
             String content = ChatApi.string(entry, "content");
             if (content.trim().isEmpty()) continue;
             if (out.length() == 0) out.append(SIGNATURE).append('\n');
-            String date = ChatApi.string(entry, "date");
-            out.append(date.isEmpty() ? "未标日期" : date);
-            String time = ChatApi.string(entry, "time");
-            if (!time.isEmpty()) out.append(' ').append(time);
-            String role = ChatApi.string(entry, "role");
-            if (!role.isEmpty()) out.append(" · ").append(role);
-            String mood = ChatApi.string(entry, "mood");
-            if (!mood.isEmpty()) out.append(" · <心情：").append(mood).append('>');
-            out.append('\n');
+            writeHeader(out, entry);
             for (String line : content.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
-                if (HEADER.matcher(line.trim()).matches() || line.startsWith("\\")) out.append('\\');
+                if (HEADER.matcher(line.trim()).matches() || line.startsWith("\\") || line.startsWith(METADATA)) {
+                    out.append('\\');
+                }
                 out.append(line).append('\n');
             }
             out.append('\n');
         }
         return out.toString();
+    }
+
+    private static void writeHeader(StringBuilder out, JSONObject entry) throws JSONException {
+        String date = ChatApi.string(entry, "date");
+        String time = ChatApi.string(entry, "time");
+        String role = ChatApi.string(entry, "role");
+        String mood = ChatApi.string(entry, "mood");
+        int mode = DiaryMemory.normalize(entry.optInt("memoryMode"));
+        if (mode != DiaryMemory.RECENT || (!date.isEmpty() && !date.matches("\\d{4}-\\d{2}-\\d{2}"))
+                || (!time.isEmpty() && !time.matches("\\d{2}:\\d{2}(?::\\d{2})?"))
+                || !plainField(role) || !plainField(mood) || role.endsWith("·")) {
+            JSONObject data = new JSONObject().put("date", date).put("time", time)
+                    .put("role", role).put("mood", mood).put("memoryMode", mode);
+            out.append(METADATA).append(data).append('\n');
+            return;
+        }
+        out.append(date.isEmpty() ? "未标日期" : date);
+        if (!time.isEmpty()) out.append(' ').append(time);
+        if (!role.isEmpty()) out.append(" · ").append(role);
+        if (!mood.isEmpty()) out.append(" · <心情：").append(mood).append('>');
+        out.append('\n');
+    }
+
+    private static boolean plainField(String text) {
+        return text.equals(text.trim()) && !text.matches("(?s).*[\r\n<>].*");
     }
 
     public static List<JSONObject> parse(String input) throws JSONException {
@@ -61,15 +88,26 @@ public final class DiaryText {
         String[] lines = text.split("\n", -1);
         boolean ownFormat = SIGNATURE.equals(lines[0]);
         String date = "", time = "", role = "", mood = "";
+        int mode = DiaryMemory.RECENT;
         StringBuilder body = new StringBuilder();
         boolean foundHeader = false;
         for (int i = ownFormat ? 1 : 0; i < lines.length; i++) {
             String line = lines[i];
             Matcher header = HEADER.matcher(line.trim());
-            if (header.matches() && (ownFormat || isLegacyMetadata(header.group(3).trim()))) {
-                add(result, date, time, role, mood, body.toString());
+            JSONObject data = ownFormat ? readMetadata(line) : null;
+            if (data != null || (header.matches() && (ownFormat || isLegacyMetadata(header.group(3).trim())))) {
+                add(result, date, time, role, mood, body.toString(), mode);
                 body.setLength(0);
                 foundHeader = true;
+                if (data != null) {
+                    date = ChatApi.string(data, "date");
+                    time = ChatApi.string(data, "time");
+                    role = ChatApi.string(data, "role");
+                    mood = ChatApi.string(data, "mood");
+                    mode = DiaryMemory.normalize(data.optInt("memoryMode"));
+                    continue;
+                }
+                mode = DiaryMemory.RECENT;
                 date = "未标日期".equals(header.group(1)) ? "" : header.group(1);
                 time = header.group(2) == null ? "" : header.group(2);
                 String rest = header.group(3).trim();
@@ -86,12 +124,23 @@ public final class DiaryText {
             }
         }
         if (foundHeader || ownFormat) {
-            add(result, date, time, role, mood, body.toString());
+            add(result, date, time, role, mood, body.toString(), mode);
         }
         if (result.isEmpty() && !ownFormat) {
-            for (String paragraph : text.split("\n\\s*\n")) add(result, "", "", "", "", paragraph);
+            for (String paragraph : text.split("\n\\s*\n")) {
+                add(result, "", "", "", "", paragraph, DiaryMemory.RECENT);
+            }
         }
         return result;
+    }
+
+    private static JSONObject readMetadata(String line) {
+        if (!line.startsWith(METADATA)) return null;
+        try {
+            return new JSONObject(line.substring(METADATA.length()));
+        } catch (JSONException ignored) {
+            return null;
+        }
     }
 
     private static boolean isLegacyMetadata(String rest) {
@@ -113,7 +162,8 @@ public final class DiaryText {
                 if (date.isEmpty()) date = timestamp.group(1);
                 if (time.isEmpty() && timestamp.group(2) != null) time = timestamp.group(2);
             }
-            add(result, date, time, ChatApi.string(entry, "role"), ChatApi.string(entry, "mood"), content);
+            add(result, date, time, ChatApi.string(entry, "role"), ChatApi.string(entry, "mood"),
+                    content, DiaryMemory.normalize(entry.optInt("memoryMode")));
         }
         return result;
     }
@@ -135,10 +185,12 @@ public final class DiaryText {
     }
 
     private static void add(List<JSONObject> result, String date, String time, String role,
-                            String mood, String body) throws JSONException {
+                            String mood, String body, int mode) throws JSONException {
         String content = body.trim();
         if (content.isEmpty()) return;
-        result.add(new JSONObject().put("date", date).put("time", time).put("role", role)
-                .put("mood", mood).put("content", content));
+        JSONObject entry = new JSONObject().put("date", date).put("time", time).put("role", role)
+                .put("mood", mood).put("content", content);
+        if (mode != DiaryMemory.RECENT) entry.put("memoryMode", mode);
+        result.add(entry);
     }
 }

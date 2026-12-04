@@ -199,6 +199,9 @@ public final class ChatApi {
 
     private static String readMessage(String json) throws JSONException, IOException {
         JSONObject result = choice(new JSONObject(json));
+        if (result != null && "content_filter".equals(string(result, "finish_reason"))) {
+            throw new IOException("回复被 API 内容筛选拦截");
+        }
         JSONObject message = result == null ? null : result.optJSONObject("message");
         return message == null ? "" : string(message, "content").trim();
     }
@@ -206,7 +209,6 @@ public final class ChatApi {
     private static String readEvents(BufferedReader in, String line, Progress progress) throws Exception {
         StringBuilder event = new StringBuilder();
         StringBuilder answer = new StringBuilder();
-        boolean finished = false;
         long lastUpdate = 0;
         do {
             if (line.startsWith("data:")) {
@@ -224,8 +226,7 @@ public final class ChatApi {
                     event.setLength(0);
                     JSONObject first = choice(chunk);
                     if (first == null) continue;
-                    Object reason = first.opt("finish_reason");
-                    finished |= reason instanceof String && !((String) reason).isEmpty();
+                    String reason = string(first, "finish_reason");
                     if ("content_filter".equals(reason)) throw new IOException("回复被 API 内容筛选拦截");
                     JSONObject delta = first.optJSONObject("delta");
                     if (delta == null) delta = first.optJSONObject("message");
@@ -240,12 +241,13 @@ public final class ChatApi {
                             }
                         }
                     }
+                    // 部分兼容服务用 finish_reason 结束回复，但仍保持 HTTP 连接。
+                    if (!reason.isEmpty() && !"null".equals(reason)) return answer.toString().trim();
                 }
             } else if (line.isEmpty() && event.length() > 0) {
                 throw new IOException("API 返回了无效的流式数据");
             }
         } while ((line = in.readLine()) != null);
-        if (event.length() > 0 || !finished) throw new IOException("回复流提前结束，请重试");
-        return answer.toString().trim();
+        throw new IOException("回复流提前结束，请重试");
     }
 }

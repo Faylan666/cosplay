@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 public final class ArchiveBackup {
     private static final String FORMAT = "cos-archive";
@@ -40,7 +41,9 @@ public final class ArchiveBackup {
     }
 
     public static JSONObject parse(String input, String app) throws JSONException {
-        JSONObject file = new JSONObject(input);
+        JSONTokener parser = new JSONTokener(input);
+        JSONObject file = new JSONObject(parser);
+        if (parser.nextClean() != 0) throw new JSONException("备份末尾含有多余数据");
         if (!FORMAT.equals(file.optString("format")) || file.optInt("version") != VERSION)
             throw new JSONException("存档格式或版本不受支持");
         if (!app.equals(file.optString("app")))

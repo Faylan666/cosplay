@@ -34,6 +34,7 @@ import com.cos.common.DiaryMemory;
 import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
 import com.cos.common.DiaryText;
+import com.cos.common.DiaryTimestamp;
 import com.cos.common.TextFiles;
 
 import java.io.InputStream;
@@ -981,11 +982,6 @@ public class MainActivity extends Activity {
 
     // ---- 日记（跟随存档） ----
 
-    private static String today() {
-        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                .format(new java.util.Date());
-    }
-
     /** 当前请求的回调是否仍属于当前界面/存档。 */
     private boolean isCurrent(int generation, int slotIndex) {
         return generation == requestGeneration && slotIndex == activeSlot
@@ -1002,6 +998,7 @@ public class MainActivity extends Activity {
     }
 
     private void startDiary(int slotIndex, int interval) {
+        DiaryTimestamp timestamp = DiaryTimestamp.now();
         String sid = slotId(slotIndex);
         int total = history.size();
         try {
@@ -1018,9 +1015,9 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 try {
                     DiaryReply reply = DiaryReply.parse(request.execute(body, null));
-                    ui.post(() -> finishDiary(request, sid, total, interval, reply, null));
+                    ui.post(() -> finishDiary(request, sid, total, interval, timestamp, reply, null));
                 } catch (Exception e) {
-                    ui.post(() -> finishDiary(request, sid, total, interval, null, e));
+                    ui.post(() -> finishDiary(request, sid, total, interval, timestamp, null, e));
                 }
             }).start();
         } catch (Exception e) {
@@ -1029,7 +1026,7 @@ public class MainActivity extends Activity {
     }
 
     private void finishDiary(ChatApi.Request request, String sid, int total, int interval,
-                             DiaryReply reply, Exception error) {
+                             DiaryTimestamp timestamp, DiaryReply reply, Exception error) {
         if (diaryRequest != request || isFinishing() || isDestroyed()) return;
         diaryRequest = null;
         diaryTarget = null;
@@ -1040,8 +1037,8 @@ public class MainActivity extends Activity {
         }
 
         Diary d = new Diary();
-        d.date = today();
-        d.time = nowTime();
+        d.date = timestamp.date;
+        d.time = timestamp.time;
         d.content = reply.content;
         d.mood = reply.mood;
         List<Diary> saved = readDiaries(sid);
@@ -1242,8 +1239,8 @@ public class MainActivity extends Activity {
     /** 单篇日记详情。删除按内容匹配定位，不用打开列表时的下标（删过一篇后下标会错位）。 */
     private void showDiaryDetail(String id, int index, Diary entry) {
         String[] options = {"按最近顺序", "固定到记忆", "排除出记忆"};
-        newDialog().setTitle(diaryLabel(entry))
-                .setMessage(entry.content)
+        newDialog().setTitle("日记")
+                .setMessage(DiaryText.detail(entry.date, entry.time, entry.mood, entry.content))
                 .setPositiveButton("关闭", null)
                 .setNeutralButton("记忆设置", (dialog, which) -> newDialog()
                         .setTitle("这篇日记如何进入记忆")
@@ -1277,13 +1274,15 @@ public class MainActivity extends Activity {
     }
 
     private void clearDiaries() {
+        String id = slotId(activeSlot);
         newDialog()
                 .setTitle("清空本存档的日记？")
                 .setMessage("只影响当前存档，其它存档不受影响。清空后角色会失去这些回忆。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
-                    cancelDiary(slotId(activeSlot));
-                    writeDiaries(slotId(activeSlot), new ArrayList<Diary>());
+                    if (!slotIdUsed(id)) { toast("原存档已不存在"); return; }
+                    cancelDiary(id);
+                    writeDiaries(id, new ArrayList<Diary>());
 
                     toast("已清空");
                 })
@@ -1416,11 +1415,6 @@ public class MainActivity extends Activity {
                 .setMessage(block.isEmpty() ? "当前设置下没有会发送的日记" : block)
                 .setPositiveButton("关闭", null)
                 .show();
-    }
-
-    private static String nowTime() {
-        return new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
-                .format(new java.util.Date());
     }
 
     /** 一条日记，字段对齐原版导出（去掉 affection/diaryId）。 */
@@ -1685,14 +1679,7 @@ public class MainActivity extends Activity {
         pickDocument(REQ_PICK_DIARY, slotId(activeSlot), "选择日记文件");
     }
 
-    private void importDiaryText(String text) {
-        final List<Diary> got = new ArrayList<>();
-        try {
-            for (JSONObject entry : DiaryText.parse(text)) got.add(Diary.from(entry));
-        } catch (org.json.JSONException e) {
-            toast("日记 JSON 格式无效");
-            return;
-        }
+    private void confirmDiaryImport(String id, List<Diary> got) {
         if (got.isEmpty()) { toast("\u6ca1\u89e3\u6790\u51fa\u65e5\u8bb0"); return; }
 
         newDialog()
@@ -1701,15 +1688,17 @@ public class MainActivity extends Activity {
                         ? got.get(0).content.substring(0, 200) + "\u2026" : got.get(0).content))
                 .setNegativeButton("\u53d6\u6d88", null)
                 .setNeutralButton("\u8ffd\u52a0\u5230\u73b0\u6709", (d, w) -> {
-                    List<Diary> cur = readDiaries(slotId(activeSlot));
+                    if (!slotIdUsed(id)) { toast("原存档已不存在"); return; }
+                    List<Diary> cur = readDiaries(id);
                     cur.addAll(got);
-                    writeDiaries(slotId(activeSlot), cur);
+                    writeDiaries(id, cur);
 
                     toast("\u5df2\u8ffd\u52a0 " + got.size() + " \u7bc7\uff0c\u5171 " + cur.size() + " \u7bc7");
                 })
                 .setPositiveButton("\u66ff\u6362\u5168\u90e8", (d, w) -> {
-                    cancelDiary(slotId(activeSlot));
-                    writeDiaries(slotId(activeSlot), got);
+                    if (!slotIdUsed(id)) { toast("原存档已不存在"); return; }
+                    cancelDiary(id);
+                    writeDiaries(id, got);
 
                     toast("\u5df2\u66ff\u6362\u4e3a " + got.size() + " \u7bc7\u65e5\u8bb0");
                 })
@@ -1882,8 +1871,13 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             final String text;
+            final List<Diary> diaries = new ArrayList<>();
             try (InputStream in = getContentResolver().openInputStream(uri)) {
-                text = TextFiles.read(in);
+                String raw = TextFiles.read(in);
+                text = request == REQ_PICK_SCENE ? extractScene(raw) : raw;
+                if (request == REQ_PICK_DIARY) {
+                    for (JSONObject entry : DiaryText.parse(raw)) diaries.add(Diary.from(entry));
+                }
             } catch (Exception e) {
                 ui.post(() -> { if (!isDestroyed()) toast("读取文件失败：" + e.getMessage()); });
                 return;
@@ -1892,13 +1886,13 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (!slotIdUsed(id)) { toast("原存档已不存在"); return; }
                 if (request == REQ_PICK_SCENE) {
-                    applyImportedLayer(layer, id, extractScene(text));
+                    applyImportedLayer(layer, id, text);
                 } else if (!id.equals(slotId(activeSlot))) {
                     toast("存档已切换，请回到原存档重新导入");
                 } else if (request == REQ_PICK_CARD) {
                     handleCardJson(text);
                 } else if (request == REQ_PICK_DIARY) {
-                    importDiaryText(text);
+                    confirmDiaryImport(id, diaries);
                 }
             });
         }).start();

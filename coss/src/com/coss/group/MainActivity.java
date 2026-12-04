@@ -34,6 +34,7 @@ import com.cos.common.DiaryMemory;
 import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
 import com.cos.common.DiaryText;
+import com.cos.common.DiaryTimestamp;
 import com.cos.common.TextFiles;
 
 import java.io.InputStream;
@@ -156,6 +157,7 @@ public class MainActivity extends Activity {
 
     private boolean roundRobin = true;      // true=逐轮模式，false=台前模式
     private int     roundCursor = 0;
+    private int     roundOrderRevision;
     private Role queuedSpeaker;
 
     @Override
@@ -734,16 +736,6 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private static String today() {
-        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                .format(new java.util.Date());
-    }
-
-    private static String nowTime() {
-        return new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
-                .format(new java.util.Date());
-    }
-
     private List<Diary> readDiaries(String aid) {
         List<Diary> out = new ArrayList<>();
         try {
@@ -1119,7 +1111,11 @@ public class MainActivity extends Activity {
         if (turnCast.isEmpty()) { toast("所有成员都已静音"); return; }
 
         Role requestedSpeaker = turnCast.contains(queuedSpeaker) ? queuedSpeaker : null;
-        Role speaker = requestedSpeaker == null ? findMention(text, turnCast) : requestedSpeaker;
+        Role speaker = requestedSpeaker == null ? findMention(text, cast) : requestedSpeaker;
+        if (speaker != null && speaker.muted) {
+            toast("「" + speaker.name + "」已静音，请先取消静音或改点其他成员");
+            return;
+        }
         int nextCursor = roundCursor;
         if (speaker == null && roundRobin) {
             int index = nextRoundRobinIndex();
@@ -1147,10 +1143,11 @@ public class MainActivity extends Activity {
             chatRequest = request;
             sending = true;
             final int cursor = nextCursor;
+            int orderRevision = roundOrderRevision;
             String fallbackSpeaker = turnCast.get(0).name;
             boolean streamPreview = who != null || turnCast.size() == cast.size();
             new Thread(() -> runTurn(request, body, who, generation, aid, cursor,
-                    requestedSpeaker, fallbackSpeaker, streamPreview)).start();
+                    orderRevision, requestedSpeaker, fallbackSpeaker, streamPreview)).start();
         } catch (Exception e) {
             removeTyping();
             bubble("narrator", "", "⚠️ " + e.getMessage(), false);
@@ -1188,7 +1185,7 @@ public class MainActivity extends Activity {
     }
 
     private void runTurn(ChatApi.Request request, JSONObject body, String who, int generation,
-                         String aid, int nextCursor, Role requestedSpeaker, String fallbackSpeaker,
+                         String aid, int nextCursor, int orderRevision, Role requestedSpeaker, String fallbackSpeaker,
                          boolean streamPreview) {
         final TextView[] preview = {null};
         try {
@@ -1232,7 +1229,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                 }
-                roundCursor = cast.isEmpty() ? 0 : nextCursor % cast.size();
+                advanceRoundCursor(orderRevision, nextCursor);
                 if (requestedSpeaker != null && requestedSpeaker == queuedSpeaker) {
                     queuedSpeaker = null;
                     refreshCastBar();
@@ -1256,6 +1253,10 @@ public class MainActivity extends Activity {
     private void showReply(String who, String name, String text) {
         append(who, name, text);
         bubble(who, name, text, true);
+    }
+
+    private void advanceRoundCursor(int revision, int nextCursor) {
+        if (revision == roundOrderRevision && !cast.isEmpty()) roundCursor = nextCursor % cast.size();
     }
 
     private static final class DiaryJob {
@@ -1282,6 +1283,7 @@ public class MainActivity extends Activity {
     }
 
     private void startDiary(List<Role> roles, int interval) {
+        DiaryTimestamp timestamp = DiaryTimestamp.now();
         String aid = archName();
         int total = log.size();
         List<DiaryJob> jobs = new ArrayList<>();
@@ -1311,9 +1313,9 @@ public class MainActivity extends Activity {
                 if (request.isCancelled()) break;
                 try {
                     DiaryReply reply = DiaryReply.parse(request.execute(job.body, null));
-                    ui.post(() -> finishDiary(request, aid, job.name, total, interval, reply, null));
+                    ui.post(() -> finishDiary(request, aid, job.name, total, interval, timestamp, reply, null));
                 } catch (Exception e) {
-                    ui.post(() -> finishDiary(request, aid, job.name, total, interval, null, e));
+                    ui.post(() -> finishDiary(request, aid, job.name, total, interval, timestamp, null, e));
                 }
             }
             ui.post(() -> {
@@ -1326,7 +1328,7 @@ public class MainActivity extends Activity {
     }
 
     private void finishDiary(ChatApi.Request request, String aid, String name, int total,
-                             int interval, DiaryReply reply, Exception error) {
+                             int interval, DiaryTimestamp timestamp, DiaryReply reply, Exception error) {
         if (diaryRequest != request || isFinishing() || isDestroyed()) return;
         boolean visible = aid.equals(archName());
         if (error != null) {
@@ -1335,8 +1337,8 @@ public class MainActivity extends Activity {
         }
         Diary diary = new Diary();
         diary.role = name;
-        diary.date = today();
-        diary.time = nowTime();
+        diary.date = timestamp.date;
+        diary.time = timestamp.time;
         diary.content = reply.content;
         diary.mood = reply.mood;
         List<Diary> saved = readDiaries(aid);
@@ -1663,7 +1665,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    /** 解析 [名字] 内容 形式的输出。 */
     /**
      * 解析发言。兼容两种写法：
      *   名字：内容      （推荐，与历史一致）
@@ -1687,18 +1688,10 @@ public class MainActivity extends Activity {
                 if (!bodies.isEmpty()) appendLine(bodies.get(bodies.size() - 1), "");
                 continue;
             }
-            String nm = headerName(t);
-            if (nm != null) {
-                names.add(nm);
-                String rest;
-                if (t.startsWith("[")) {
-                    // [名字] 内容：名字后面还跟着一个 ]，不能只按名字长度截
-                    int rb = t.indexOf(']');
-                    rest = t.substring(rb + 1);
-                } else {
-                    rest = t.substring(t.indexOf(nm) + nm.length());
-                }
-                rest = rest.trim().replaceFirst("^[\uff1a:]", "").trim();
+            StageHeader header = stageHeader(t);
+            if (header != null) {
+                names.add(header.name);
+                String rest = t.substring(header.end).trim();
                 StringBuilder body = new StringBuilder();
                 if (bodies.isEmpty() && leading.length() > 0) body.append(leading);
                 appendLine(body, rest);
@@ -1725,24 +1718,51 @@ public class MainActivity extends Activity {
         sb.append(line);
     }
 
-    /**
-     * 判断这一行是不是“发言人：……”的开头。
-     * 是则返回名字，否则返回 null。
-     */
-    private String headerName(String text) {
+    private static final class StageHeader {
+        final String name;
+        final int end;
+
+        StageHeader(String name, int end) {
+            this.name = name;
+            this.end = end;
+        }
+    }
+
+    private StageHeader stageHeader(String text) {
         if (text.startsWith("[")) {
             int right = text.indexOf(']');
             if (right > 1) {
                 String name = text.substring(1, right).trim();
-                if (isSpeakerName(name)) return name;
+                if (isSpeakerName(name)) {
+                    int colon = speakerColon(text, right + 1);
+                    return new StageHeader(name, colon < 0 ? right + 1 : colon + 1);
+                }
             }
         }
+        // 已有角色名可以包含冒号。先匹配完整名字，再按第一个冒号识别客串。
+        StageHeader known = null;
+        for (Role role : cast) {
+            if (role.name.isEmpty() || !text.startsWith(role.name)) continue;
+            int colon = speakerColon(text, role.name.length());
+            if (colon >= 0 && (known == null || role.name.length() > known.name.length())) {
+                known = new StageHeader(role.name, colon + 1);
+            }
+        }
+        if (known != null) return known;
+
         int full = text.indexOf('：');
         int half = text.indexOf(':');
         int end = full < 0 ? half : (half < 0 ? full : Math.min(full, half));
         if (end <= 0) return null;
         String name = text.substring(0, end).trim();
-        return isSpeakerName(name) ? name : null;
+        return isSpeakerName(name) ? new StageHeader(name, end + 1) : null;
+    }
+
+    private static int speakerColon(String text, int from) {
+        int index = from;
+        while (index < text.length() && Character.isWhitespace(text.charAt(index))) index++;
+        return index < text.length() && (text.charAt(index) == ':' || text.charAt(index) == '：')
+                ? index : -1;
     }
 
     private boolean isSpeakerName(String name) {
@@ -1897,8 +1917,8 @@ public class MainActivity extends Activity {
     /** 单篇日记详情。删除按内容匹配定位，不用打开列表时的下标（删过一篇后下标会错位）。 */
     private void showDiaryDetail(String id, int index, Diary entry) {
         String[] options = {"按最近顺序", "固定到记忆", "排除出记忆"};
-        newDialog().setTitle(diaryLabel(entry))
-                .setMessage(entry.content)
+        newDialog().setTitle(entry.role.isEmpty() ? "日记" : entry.role + "的日记")
+                .setMessage(DiaryText.detail(entry.date, entry.time, entry.mood, entry.content))
                 .setPositiveButton("关闭", null)
                 .setNeutralButton("记忆设置", (dialog, which) -> newDialog()
                         .setTitle("这篇日记如何进入记忆")
@@ -1941,13 +1961,15 @@ public class MainActivity extends Activity {
     }
 
     private void confirmClearDiaries() {
+        String id = archName();
         newDialog()
                 .setTitle("清空全部日记？")
                 .setMessage("清空后角色就失去这些回忆，不可恢复。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
-                    cancelDiary(archName());
-                    writeDiaries(archId(activeArch), new ArrayList<Diary>());
+                    if (!archiveIdUsed(id)) { toast("原存档已不存在"); return; }
+                    cancelDiary(id);
+                    writeDiaries(id, new ArrayList<Diary>());
 
                     toast("已清空日记");
                 })
@@ -2289,8 +2311,13 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             final String text;
+            final List<Diary> diaries = new ArrayList<>();
             try (InputStream in = getContentResolver().openInputStream(uri)) {
-                text = TextFiles.read(in);
+                String raw = TextFiles.read(in);
+                text = request == REQ_PICK_SCENE ? extractScene(raw) : raw;
+                if (request == REQ_PICK_DIARY) {
+                    for (JSONObject entry : DiaryText.parse(raw)) diaries.add(Diary.from(entry));
+                }
             } catch (Exception e) {
                 ui.post(() -> { if (!isDestroyed()) toast("读取文件失败：" + e.getMessage()); });
                 return;
@@ -2299,13 +2326,13 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (!archiveIdUsed(id)) { toast("原存档已不存在"); return; }
                 if (request == REQ_PICK_SCENE) {
-                    applyImportedLayer(layer, id, extractScene(text));
+                    applyImportedLayer(layer, id, text);
                 } else if (!id.equals(archName())) {
                     toast("存档已切换，请回到原存档重新导入");
                 } else if (request == REQ_PICK_CARD) {
                     importCards(text);
                 } else if (request == REQ_PICK_DIARY) {
-                    importDiaryText(text);
+                    confirmDiaryImport(id, diaries);
                 }
             });
         }).start();
@@ -2464,25 +2491,18 @@ public class MainActivity extends Activity {
         pickDocument(REQ_PICK_DIARY, archName(), "选择日记文件");
     }
 
-    private void importDiaryText(String text) {
-        final List<Diary> got = new ArrayList<>();
-        try {
-            for (JSONObject entry : DiaryText.parse(text)) got.add(Diary.from(entry));
-        } catch (org.json.JSONException e) {
-            toast("日记 JSON 格式无效");
-            return;
-        }
+    private void confirmDiaryImport(String id, List<Diary> got) {
         if (got.isEmpty()) { toast("\u6ca1\u89e3\u6790\u51fa\u65e5\u8bb0"); return; }
-        chooseDiaryOwner(got);
+        chooseDiaryOwner(id, got);
     }
 
-    private void chooseDiaryOwner(List<Diary> entries) {
+    private void chooseDiaryOwner(String id, List<Diary> entries) {
         boolean missingOwner = false;
         for (Diary diary : entries) missingOwner |= diary.role.isEmpty();
         if (!missingOwner) {
             newDialog().setTitle("导入 " + entries.size() + " 篇日记？")
                     .setNegativeButton("取消", null)
-                    .setPositiveButton("导入", (d, w) -> appendDiaries(entries, ""))
+                    .setPositiveButton("导入", (d, w) -> appendDiaries(id, entries, ""))
                     .show();
             return;
         }
@@ -2491,13 +2511,17 @@ public class MainActivity extends Activity {
         for (int i = 0; i < cast.size(); i++) names[i] = cast.get(i).name;
         newDialog()
                 .setTitle("未署名的日记归谁？")
-                .setItems(names, (d, which) -> appendDiaries(entries, names[which]))
+                .setItems(names, (d, which) -> appendDiaries(id, entries, names[which]))
                 .setNegativeButton("取消", null)
                 .show();
     }
 
-    private void appendDiaries(List<Diary> entries, String owner) {
-        String id = archName();
+    private void appendDiaries(String id, List<Diary> entries, String owner) {
+        if (!archiveIdUsed(id)) { toast("原存档已不存在"); return; }
+        if (!owner.isEmpty() && (!id.equals(archName()) || !hasRole(owner))) {
+            toast("原存档或角色已变化，请重新导入");
+            return;
+        }
         List<Diary> saved = readDiaries(id);
         for (Diary diary : entries) {
             if (diary.role.isEmpty()) diary.role = owner;
@@ -2628,11 +2652,16 @@ public class MainActivity extends Activity {
                 .setItems(items, (d, which) -> {
                     roundRobin = (which == 0);
                     roundCursor = 0;
+                    roundOrderRevision++;
                     prefs.edit().putBoolean("roundRobin", roundRobin).apply();
                     refreshCastBar();
                     toast(roundRobin ? "已切换：逐轮" : "已切换：台前");
                 })
-                .setNeutralButton("新一轮", (d, w) -> { roundCursor = 0; toast("已重置发言人顺序"); })
+                .setNeutralButton("新一轮", (d, w) -> {
+                    roundCursor = 0;
+                    roundOrderRevision++;
+                    toast("已重置发言人顺序");
+                })
                 .setNegativeButton("关闭", null)
                 .show();
     }
