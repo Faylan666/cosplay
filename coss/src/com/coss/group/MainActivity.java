@@ -30,6 +30,8 @@ import org.json.JSONObject;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ChatDraft;
+import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
 import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
@@ -173,11 +175,15 @@ public class MainActivity extends Activity {
 
         roundRobin = prefs.getBoolean("roundRobin", true);
         buildUi();
+        loadDraft();
         if (b != null) {
             pendingDocumentId = b.getString("documentId");
             pendingDocumentRequest = b.getInt("documentRequest");
             pendingLayer = b.getString("documentLayer", "scene");
-            if (archName().equals(b.getString("draftId"))) input.setText(b.getString("draft", ""));
+            if (input.length() == 0 && archName().equals(b.getString("draftId"))) {
+                input.setText(b.getString("draft", ""));
+                input.setSelection(input.length());
+            }
         }
         renderLog();
         if (b == null && getKey().isEmpty()) {
@@ -344,12 +350,14 @@ public class MainActivity extends Activity {
 
     private void switchArchive(int idx) {
         if (idx == activeArch || idx < 0 || idx >= archives.length()) return;
+        saveDraft();
         cancelChat();
         saveCast(); saveLog();
         activeArch = idx;
         persistArchives();
         roundCursor = 0;
         loadCast(); loadLog();
+        loadDraft();
         refreshCastBar();
         renderLog();
         toast("\u5df2\u5207\u6362\u5230\u300c" + archTitle(activeArch) + "\u300d");
@@ -369,6 +377,7 @@ public class MainActivity extends Activity {
     private void addArchive(String name) {
         // 新建存档会切走 activeArch：在途回复若不在这里失效，回调会通过
         // generation 校验并把内容写进新存档（串档）。这里必须和 switchArchive 一样收口。
+        saveDraft();
         cancelChat();
         queuedSpeaker = null;
         saveCast(); saveLog();
@@ -383,29 +392,36 @@ public class MainActivity extends Activity {
         cast.clear(); log.clear();
         roundCursor = 0;
         saveCast(); saveLog();
+        loadDraft();
         refreshCastBar();
         renderLog();
         toast("\u5df2\u65b0\u5efa\u5b58\u6863");
     }
 
     private void deleteArchive(int idx) {
+        if (idx < 0 || idx >= archives.length()) return;
         if (archives.length() <= 1) { toast("\u81f3\u5c11\u4fdd\u7559\u4e00\u4e2a\u5b58\u6863"); return; }
         String id = archId(idx);
         cancelDiary(id);
-        cancelChat();
+        boolean removingCurrent = idx == activeArch;
+        if (removingCurrent) cancelChat();
         android.content.SharedPreferences.Editor ed = prefs.edit()
                 .remove("cast_" + id).remove("log_" + id).remove("diary_" + id)
                 .remove("world_" + id).remove("scene_" + id)
-                .remove("me_name_" + id).remove("me_persona_" + id);
+                .remove("me_name_" + id).remove("me_persona_" + id)
+                .remove(ChatDraft.key(id));
         removeDiaryAnchors(id, ed);
         archives.remove(idx);
         if (activeArch >= archives.length()) activeArch = archives.length() - 1;
         else if (activeArch > idx) activeArch--;
         ed.putString("archives", archives.toString()).putInt("activeArch", activeArch).apply();
-        roundCursor = 0;
-        loadCast(); loadLog();
+        if (removingCurrent) {
+            roundCursor = 0;
+            loadCast(); loadLog();
+            loadDraft();
+            renderLog();
+        }
         refreshCastBar();
-        renderLog();
     }
 
     private void removeDiaryAnchors(String id, SharedPreferences.Editor edit) {
@@ -1134,6 +1150,7 @@ public class MainActivity extends Activity {
             input.setText("");
             if (log.isEmpty()) msgContainer.removeAllViews();
             append("user", "", text);
+            ChatDraft.save(prefs, aid, "");
             bubble("user", "", text, false);
         }
         showTyping(who == null ? "" : who);
@@ -1407,9 +1424,8 @@ public class MainActivity extends Activity {
             if (!isUser && dropWholeTurn(o.optString("content", ""), sanLevel)) continue;
             JSONObject m = new JSONObject();
             if ("user".equals(who)) {
-                // 用户发言也带名字，否则群聊里分不清对谁说的
                 m.put("role", "user");
-                m.put("content", "“我”：" + body);
+                m.put("content", ChatPerspective.PLAYER_PREFIX + body);
             } else {
                 m.put("role", "assistant");
                 m.put("content", (TextUtils.isEmpty(nm) ? "旁白" : nm) + "：" + body);
@@ -1570,13 +1586,14 @@ public class MainActivity extends Activity {
         sb.append("【对话记录的格式说明】\n");
         sb.append("下面的历史里，每一句都是「说话人：内容」的格式，例如 ");
         sb.append(!turnCast.isEmpty() ? turnCast.get(0).name : "角色").append("：你好啊。\n");
-        sb.append("用户的发言标为「我：……」。\n\n");
+        sb.append('\n');
         sb.append("要求：\n");
         sb.append("1. 只以「").append(r.name).append("」的身份说话，不要扮演其他人。\n");
         sb.append("2. 只输出你这一句的内容本身，不要再加「").append(r.name).append("：」前缀（系统会自动加上）。\n");
         sb.append("3. 如果用户点名找了其他人，你可以不接话，或只说一句插话。\n");
         sb.append("4. 口语化、简短自然，像群里真人聊天。\n");
         sb.append("5. 让这句话贴着此刻的具体处境走：刚才发生了什么、手里在做什么。\n");
+        sb.append(ChatPerspective.ROLE_RULES);
 
         JSONArray msgs = buildMessages(sb.toString());
         JSONObject body = new JSONObject();
@@ -1637,13 +1654,14 @@ public class MainActivity extends Activity {
         sb.append("3. 内容里可以直接包含动作与心理描写，口语化，简短。\n");
         sb.append("4. 不要输出任何解释、标题或额外文字，只输出这些行。\n");
         sb.append("5. 发言人必须是上面列出的角色、场景中出现的人物、或者「旁白」。\n");
-        sb.append("6. 历史记录里每句都是「名字：内容」，用户的发言标为「我：……」。\n");
+        sb.append("6. 历史记录里每句都是「发言者：内容」。\n");
         sb.append("7. 如果用户点名了某个角色，优先让他接话。\n");
         for (Role role : cast) {
             if (role.muted) sb.append("角色「").append(role.name).append("」暂不发言。\n");
         }
         sb.append("8. 每个人说话的句式和节奏都不一样，别让几个人听起来像同一个人。\n");
         sb.append("9. 让发言贴着此刻的具体处境走：刚才发生了什么、谁手里在做什么。\n");
+        sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.NARRATION_RULES);
 
         JSONArray msgs = buildMessages(sb.toString());
         JSONObject body = new JSONObject();
@@ -2259,16 +2277,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void loadDraft() {
+        input.setText(prefs.getString(ChatDraft.key(archName()), ""));
+        input.setSelection(input.length());
+    }
+
+    private void saveDraft() {
+        ChatDraft.save(prefs, archName(), input.getText().toString());
+    }
+
+    @Override
+    protected void onPause() {
+        saveDraft();
+        super.onPause();
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("documentId", pendingDocumentId);
         state.putInt("documentRequest", pendingDocumentRequest);
         state.putString("documentLayer", pendingLayer);
-        if (input.length() <= 32000) {
-            state.putString("draftId", archName());
-            state.putString("draft", input.getText().toString());
-        }
+        saveDraft();
     }
 
     private void writeDiaryExport(Uri uri, String id) {

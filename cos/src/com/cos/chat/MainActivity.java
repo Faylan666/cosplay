@@ -30,6 +30,8 @@ import org.json.JSONObject;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ChatDraft;
+import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
 import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
@@ -150,11 +152,15 @@ public class MainActivity extends Activity {
         migrateLayers();
         migrateMe();
         buildUi();
+        loadDraft();
         if (b != null) {
             pendingDocumentId = b.getString("documentId");
             pendingDocumentRequest = b.getInt("documentRequest");
             pendingLayer = b.getString("documentLayer", "scene");
-            if (slotId(activeSlot).equals(b.getString("draftId"))) input.setText(b.getString("draft", ""));
+            if (input.length() == 0 && slotId(activeSlot).equals(b.getString("draftId"))) {
+                input.setText(b.getString("draft", ""));
+                input.setSelection(input.length());
+            }
         }
         loadHistory();
 
@@ -659,6 +665,7 @@ public class MainActivity extends Activity {
             input.setText("");
             if (history.isEmpty()) msgContainer.removeAllViews();
             addMessage("user", text);
+            ChatDraft.save(prefs, sid, "");
             renderOne("user", "", text);
         }
         makeTypingRow();
@@ -668,7 +675,7 @@ public class MainActivity extends Activity {
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             chatRequest = request;
             sending = true;
-            new Thread(() -> streamCompletion(request, body, generation, slotIndex, sid)).start();
+            new Thread(() -> streamCompletion(request, body, generation, sid)).start();
         } catch (Exception e) {
             removeTyping();
             addBubble("⚠️ " + e.getMessage());
@@ -867,6 +874,7 @@ public class MainActivity extends Activity {
             sysBuf.append("4. 每句话都带着此刻的细节：刚才发生了什么、手里正拿着什么、外面什么天色。\n");
             sysBuf.append("   句子贴着眼前的具体处境走，自然就不会空转。\n");
             sysBuf.append("5. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
+            sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.NARRATION_RULES);
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
@@ -896,7 +904,7 @@ public class MainActivity extends Activity {
             JSONObject m = new JSONObject();
             if ("user".equals(who)) {
                 m.put("role", "user");
-                m.put("content", "\u6211\uff1a" + body0);
+                m.put("content", ChatPerspective.PLAYER_PREFIX + body0);
             } else if ("narrator".equals(who)) {
                 // 旁白归入 assistant，带标签以便模型学习格式
                 m.put("role", "assistant");
@@ -915,11 +923,11 @@ public class MainActivity extends Activity {
     }
 
     private void streamCompletion(ChatApi.Request request, JSONObject body, int generation,
-                                  int slotIndex, String sid) {
+                                  String sid) {
         final TextView[] preview = {null};
         try {
             String answer = request.execute(body, text -> ui.post(() -> {
-                if (!isCurrent(generation, slotIndex)) return;
+                if (!isCurrent(generation, sid)) return;
                 removeTyping();
                 if (previewRow == null) {
                     preview[0] = addBubble(text);
@@ -930,7 +938,7 @@ public class MainActivity extends Activity {
                 scrollToBottom();
             }));
             ui.post(() -> {
-                if (!isCurrent(generation, slotIndex)) return;
+                if (!isCurrent(generation, sid)) return;
                 chatRequest = null;
                 sending = false;
                 removeTyping();
@@ -940,13 +948,13 @@ public class MainActivity extends Activity {
                     offerRetry();
                 } else {
                     commitAnswer(answer);
-                    maybeAutoDiary(slotIndex, sid);
+                    maybeAutoDiary(activeSlot, sid);
                 }
                 scrollToBottom();
             });
         } catch (Exception e) {
             ui.post(() -> {
-                if (!isCurrent(generation, slotIndex)) return;
+                if (!isCurrent(generation, sid)) return;
                 chatRequest = null;
                 sending = false;
                 removeTyping();
@@ -983,8 +991,8 @@ public class MainActivity extends Activity {
     // ---- 日记（跟随存档） ----
 
     /** 当前请求的回调是否仍属于当前界面/存档。 */
-    private boolean isCurrent(int generation, int slotIndex) {
-        return generation == requestGeneration && slotIndex == activeSlot
+    private boolean isCurrent(int generation, String sid) {
+        return generation == requestGeneration && sid.equals(slotId(activeSlot))
                 && !isFinishing() && !isDestroyed();
     }
 
@@ -1451,12 +1459,14 @@ public class MainActivity extends Activity {
     /** 切换存档：先存当前，再载入目标。 */
     private void switchSlot(int idx) {
         if (idx == activeSlot || idx < 0 || idx >= saveSlots.length()) return;
+        saveDraft();
         cancelChat();
         saveHistory();
         activeSlot = idx;
         persistSlots();
         loadHistory();
 
+        loadDraft();
         refreshTitle();
         renderHistory();
         scrollToBottom();
@@ -1483,6 +1493,7 @@ public class MainActivity extends Activity {
             o.put("firstMes", firstMes == null ? "" : firstMes);
             // 切到新存档会让正在进行的回复失去归属：必须同时断开连接、复位 sending，
             // 否则旧回调全部因 generation 失效，没人再复位 sending，输入框会一直卡在「回复中」。
+            saveDraft();
             cancelChat();
             saveHistory();
             saveSlots.put(o);
@@ -1491,6 +1502,7 @@ public class MainActivity extends Activity {
             history.clear();
             saveHistory();
             if (!TextUtils.isEmpty(firstMes)) addMessage("assistant", firstMes);
+            loadDraft();
             refreshTitle();
             renderHistory();
             scrollToBottom();
@@ -1502,19 +1514,20 @@ public class MainActivity extends Activity {
         if (saveSlots.length() <= 1) { toast("至少保留一个存档"); return; }
         String sid = slotId(idx);
         cancelDiary(sid);
-        boolean refresh = idx <= activeSlot;
-        if (refresh) cancelChat();
+        boolean removingCurrent = idx == activeSlot;
+        if (removingCurrent) cancelChat();
         saveSlots.remove(idx);
         if (activeSlot >= saveSlots.length()) activeSlot = saveSlots.length() - 1;
         else if (activeSlot > idx) activeSlot--;
-        prefs.edit().remove("history_" + sid).remove("diary_" + sid)
+        prefs.edit().remove("history_" + sid).remove("diary_" + sid).remove(ChatDraft.key(sid))
                 .remove("world_" + sid).remove("scene_" + sid)
                 .remove("sinceDiary_" + sid).remove("diaryAnchor_" + sid)
                 .remove("me_name_" + sid).remove("me_persona_" + sid)
                 .putString("slots", saveSlots.toString()).putInt("activeSlot", activeSlot).apply();
-        if (refresh) {
+        refreshTitle();
+        if (removingCurrent) {
             loadHistory();
-            refreshTitle();
+            loadDraft();
             renderHistory();
         }
     }
@@ -1819,16 +1832,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void loadDraft() {
+        input.setText(prefs.getString(ChatDraft.key(slotId(activeSlot)), ""));
+        input.setSelection(input.length());
+    }
+
+    private void saveDraft() {
+        ChatDraft.save(prefs, slotId(activeSlot), input.getText().toString());
+    }
+
+    @Override
+    protected void onPause() {
+        saveDraft();
+        super.onPause();
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("documentId", pendingDocumentId);
         state.putInt("documentRequest", pendingDocumentRequest);
         state.putString("documentLayer", pendingLayer);
-        if (input.length() <= 32000) {
-            state.putString("draftId", slotId(activeSlot));
-            state.putString("draft", input.getText().toString());
-        }
+        saveDraft();
     }
 
     private void writeDiaryExport(Uri uri, String id) {
