@@ -44,10 +44,15 @@ public final class StoryBookTest {
         check(context.contains("锁定项") && context.contains("人物：花生过敏") && !context.contains("经历3")
                 && !context.contains("上次逛街") && context.contains("家里"), "priority, relevance, cap and latest event");
         check(new StoryBook(prefs, "b").context(log, false).isEmpty(), "archive isolation");
+        values.put("relation_a",new JSONObject().put("trust", 72).put("mood", "期待").toString());
+        values.put("cast_a",new JSONArray().put(new JSONObject().put("name","乙")
+                .put("relation", new JSONObject().put("trust", 36))).toString());
         for (String app : new String[]{"cos","coss"}) {
             String backup = ArchiveBackup.capture(app, new JSONObject(), prefs,"a").toString();
             ArchiveBackup.restore(ArchiveBackup.parse(backup, app),app,edit);
             check(context.equals(new StoryBook(prefs, app).context(log,false)), app + " backup roundtrip");
+            if (app.equals("cos")) check(values.get("relation_a").equals(values.get("relation_cos")), "solo relationship restored");
+            else check(values.get("cast_a").equals(values.get("cast_coss")), "member relationship restored");
         }
         JSONArray refs = DiarySource.capture(log, 0, 3);
         user.put("otherReplies", new JSONArray().put("不可见"));

@@ -35,6 +35,9 @@ import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
 import com.cos.common.ChatControls;
 import com.cos.common.ReplyChoices;
+import com.cos.common.ReplyStyle;
+import com.cos.common.RoleState;
+import com.cos.common.RoleDialog;
 import com.cos.common.ChatDraft;
 import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
@@ -950,6 +953,8 @@ public class MainActivity extends Activity {
         body.put("temperature", 0.8);
 
         JSONArray msgs = new JSONArray();
+        int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
+        String mainName = slotName(slotIndex);
         JSONObject slot = slot(slotIndex);
         String persona = slot == null ? "" : slot.optString("persona", "");
         if (TextUtils.isEmpty(persona)) persona = DEF_PERSONA;
@@ -984,13 +989,13 @@ public class MainActivity extends Activity {
             sysBuf.append("3. 主角台词占主体，客串角色通常不超过一个。\n");
             sysBuf.append("4. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
             sysBuf.append(new StoryBook(prefs, slotId(slotIndex)).context(history, generatingChoice));
+            sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
+            sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
-        String mainName = slotName(slotIndex);
-        // 只发送最近 HIST_WINDOW 条（存档仍保存全量），切断“照抄自己前几轮”的闭环
-        int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
+        ReplyStyle style = new ReplyStyle();
         int fromIdx = Math.max(0, end - HIST_WINDOW);
         for (int hi = fromIdx; hi < end; hi++) {
             JSONObject h = history.get(hi);
@@ -1005,6 +1010,7 @@ public class MainActivity extends Activity {
             String original = ChatApi.string(h, "content");
             String body0 = isUser ? original : sanitizeForContext(original, sanLevel);
             if (!isUser) {
+                if (sanLevel > 0 && !"narrator".equals(who)) body0 = style.clean(nm.isEmpty() ? mainName : nm, body0);
                 if (TextUtils.isEmpty(body0)) continue;
                 // 密集档：这条本来就几乎全是口癖，整条不发，别让模型照着学
                 if (dropWholeTurn(h.optString("content", ""), sanLevel)) continue;
@@ -1759,7 +1765,7 @@ public class MainActivity extends Activity {
         if (activeSlot >= saveSlots.length()) activeSlot = saveSlots.length() - 1;
         else if (activeSlot > idx) activeSlot--;
         prefs.edit().remove("history_" + sid).remove("diary_" + sid).remove(ChatDraft.key(sid))
-                .remove("memories_" + sid).remove("timeline_" + sid).remove("diaryStyles_" + sid)
+                .remove("relation_" + sid).remove("memories_" + sid).remove("timeline_" + sid).remove("diaryStyles_" + sid)
                 .remove("world_" + sid).remove("scene_" + sid)
                 .remove("sinceDiary_" + sid).remove("diaryAnchor_" + sid)
                 .remove("me_name_" + sid).remove("me_persona_" + sid)
@@ -1775,13 +1781,13 @@ public class MainActivity extends Activity {
     private void confirmNewChat() {
         newDialog()
                 .setTitle("开始新对话")
-                .setMessage("将清空聊天记录和剧情时间线，保留长期记忆和日记。")
+                .setMessage("将清空聊天、关系与表达偏好、剧情时间线，保留长期记忆和日记。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
                     String sid = slotId(activeSlot);
                     cancelDiary(sid);
-                    prefs.edit().remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid)
+                    prefs.edit().remove("relation_" + sid).remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid)
                             .putString("history_" + sid, "[]").apply();
                     history.clear();
                     String greeting = getFirstMes();
@@ -1793,10 +1799,25 @@ public class MainActivity extends Activity {
 
     // ================= 人设 =================
 
+    private JSONObject relation(int slot) {
+        return RoleState.read(prefs.getString("relation_" + slotId(slot), "{}"));
+    }
+
+    private void showRelation() {
+        if (sending) { toast("请等回复结束再调整"); return; }
+        String id = slotId(activeSlot);
+        String name = slotName(activeSlot);
+        RoleState current = RoleState.evaluate(relation(activeSlot), history, name, false, false);
+        RoleDialog.show(this::newDialog, name, relation(activeSlot), current, value -> {
+            prefs.edit().putString("relation_" + id, value.toString()).apply();
+            toast("已保存关系与表达偏好");
+        });
+    }
+
     private void showCardMenu() {
         final int n = saveSlots.length();
         // 每个存档 + 三个导入/新建项
-        final String[] items = new String[n + 5];
+        final String[] items = new String[n + 6];
         for (int i = 0; i < n; i++) {
             int cnt = slotMessageCount(i);
             items[i] = (i == activeSlot ? "\u25cf " : "\u25cb ") + slotName(i)
@@ -1812,6 +1833,7 @@ public class MainActivity extends Activity {
         items[n + 3] = "「我」是谁"
                      + (hasMe() ? "（" + myName() + "）" : "（未设置）");
         items[n + 4] = "备份 / 恢复存档";
+        items[n + 5] = "当前角色 · 关系与表达";
         newDialog()
                 .setTitle("\u5b58\u6863 / \u4eba\u8bbe / \u8bbe\u5b9a")
                 .setItems(items, (d, which) -> {
@@ -1826,6 +1848,8 @@ public class MainActivity extends Activity {
                         pickLayerFile("scene");
                     } else if (which == n + 3) {
                         showMeDialog();
+                    } else if (which == n + 5) {
+                        showRelation();
                     } else {
                         showArchiveBackup();
                     }

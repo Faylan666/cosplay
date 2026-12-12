@@ -35,6 +35,9 @@ import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
 import com.cos.common.ChatControls;
 import com.cos.common.ReplyChoices;
+import com.cos.common.ReplyStyle;
+import com.cos.common.RoleState;
+import com.cos.common.RoleDialog;
 import com.cos.common.ChatDraft;
 import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
@@ -208,6 +211,7 @@ public class MainActivity extends Activity {
         /** 未读入回忆前该角色积累的对话条数，用于判断要不要写日记。 */
         int sinceDiary = 0;
         boolean muted;
+        JSONObject relation = new JSONObject();
 
         JSONObject toJson() {
             try {
@@ -217,6 +221,7 @@ public class MainActivity extends Activity {
                 o.put("color", color);
                 o.put("sinceDiary", sinceDiary);
                 if (muted) o.put("muted", true);
+                if (relation.length() > 0) o.put("relation", relation);
                 return o;
             } catch (Exception e) { return new JSONObject(); }
         }
@@ -228,6 +233,7 @@ public class MainActivity extends Activity {
             r.color = o.optInt("color", ROLE_DEFAULT_COLOR);
             r.sinceDiary = o.optInt("sinceDiary", 0);
             r.muted = o.optBoolean("muted");
+            if (o.optJSONObject("relation") != null) r.relation = o.optJSONObject("relation");
             return r;
         }
     }
@@ -1368,7 +1374,15 @@ public class MainActivity extends Activity {
                 }
                 List<JSONObject> turn = new ArrayList<>();
                 if (who != null) {
-                    turn.add(ReplyChoices.line("assistant", who, answer));
+                    String text = answer.trim();
+                    StageHeader header = stageHeader(text);
+                    if (header != null && who.equals(header.name)) text = text.substring(header.end).trim();
+                    if (text.isEmpty()) {
+                        bubble("narrator", "", "⚠️ 模型只返回了发言人名称", false);
+                        offerRetry();
+                        return;
+                    }
+                    turn.add(ReplyChoices.line("assistant", who, text));
                 } else {
                     List<String[]> lines = parseStage(answer);
                     boolean posted = lines.isEmpty();
@@ -1547,10 +1561,11 @@ public class MainActivity extends Activity {
 
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
-        sys.put("content", new StoryBook(prefs, archName()).context(log, generatingChoice) + extraSystem);
-        msgs.put(sys);
-
         int end = generatingChoice ? ReplyChoices.player(log) + 1 : log.size();
+        sys.put("content", new StoryBook(prefs, archName()).context(log, generatingChoice)
+                + ReplyStyle.guidance(log, end, true) + extraSystem);
+        msgs.put(sys);
+        ReplyStyle style = new ReplyStyle();
         for (int i = Math.max(0, end - HIST_WINDOW); i < end; i++) {
             JSONObject o = log.get(i);
             String who = messageWho(o);
@@ -1561,6 +1576,7 @@ public class MainActivity extends Activity {
             final boolean isUser = "user".equals(who);
             String original = ChatApi.string(o, "content");
             String body = isUser ? original : sanitizeForContext(original, sanLevel);
+            if (!isUser && sanLevel > 0) body = style.clean(nm, body);
             if (TextUtils.isEmpty(body)) {
                 // 用户的发言永远不丢：丢了上下文就断了，宁可原样发
                 if (!isUser) continue;
@@ -1728,6 +1744,7 @@ public class MainActivity extends Activity {
         if (!TextUtils.isEmpty(scene)) sb.append("【场景】").append(scene).append("\n\n");
         sb.append("【你扮演的角色：").append(r.name).append("】\n");
         sb.append(r.persona).append("\n\n");
+        sb.append(RoleState.evaluate(r.relation, log, r.name, true, generatingChoice).prompt(r.name));
         String mem = buildMemoryBlock(r, archive);
         if (!TextUtils.isEmpty(mem)) sb.append(mem);
         sb.append("【对话记录的格式说明】\n");
@@ -1758,6 +1775,7 @@ public class MainActivity extends Activity {
         final int archive = activeArch;
         for (Role r : turnCast) {
             sb.append("\n【").append(r.name).append("】\n").append(r.persona).append("\n");
+            sb.append(RoleState.evaluate(r.relation, log, r.name, true, generatingChoice).prompt(r.name));
             // 每个角色只记得自己的日记，别人不知道他写了什么
             int n = prefs.getInt("memoryCount", 5);
             List<Diary> ds = recentDiaries(r.name, n, archive);
@@ -2287,12 +2305,30 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void showRelation(Role role) {
+        if (sending) { toast("请等回复结束再调整"); return; }
+        RoleState current = RoleState.evaluate(role.relation, log, role.name, true, false);
+        RoleDialog.show(this::newDialog, role.name, role.relation, current, value -> {
+            if (!cast.contains(role)) return;
+            role.relation = value;
+            saveCast();
+            toast("已保存关系与表达偏好");
+        });
+    }
+
+    private void addMember(Role role) {
+        RoleState initial = RoleState.readDefault();
+        initial.turns = RoleState.turnCount(log);
+        role.relation = initial.snapshot();
+        cast.add(role);
+    }
+
     private void showRoleActions(final int idx) {
         final Role r = cast.get(idx);
         newDialog()
                 .setTitle(r.name)
                 .setItems(new String[]{"查看 / 编辑人设", r.muted ? "取消静音" : "静音",
-                        queuedSpeaker == r ? "取消指定下一位" : "指定为下一位发言", "移出群聊"}, (d, which) -> {
+                        queuedSpeaker == r ? "取消指定下一位" : "指定为下一位发言", "关系与表达", "移出群聊"}, (d, which) -> {
                     if (!cast.contains(r)) return;
                     if (which == 0) {
                         editRole(cast.indexOf(r));
@@ -2310,6 +2346,8 @@ public class MainActivity extends Activity {
                         if (r.muted) { toast("请先取消静音"); return; }
                         queuedSpeaker = queuedSpeaker == r ? null : r;
                         refreshCastBar();
+                    } else if (which == 3) {
+                        showRelation(r);
                     } else {
                         cancelChat();
                         cancelDiary(archName());
@@ -2368,6 +2406,9 @@ public class MainActivity extends Activity {
                     }
                     cancelChat();
                     cancelDiary(archName());
+                    if (!nm.isEmpty() && !oldName.equals(nm)) {
+                        r.relation = RoleState.evaluate(r.relation, log, oldName, true, false).snapshot();
+                    }
                     r.name = nm.isEmpty() ? oldName : nm;
                     r.persona = pEt.getText().toString().trim();
                     // 改名必须连带迁移日记归属与写日记锚点，
@@ -2434,7 +2475,7 @@ public class MainActivity extends Activity {
         r.name = availableName("");
         r.persona = "";
         r.color = ROLE_COLORS[idx % ROLE_COLORS.length];
-        cast.add(r);
+        addMember(r);
         saveCast();
         refreshCastBar();
         renderLog();
@@ -2684,7 +2725,7 @@ public class MainActivity extends Activity {
                         r.name = availableName(c.name);
                         r.persona = c.buildPersona();
                         r.color = ROLE_COLORS[cast.size() % ROLE_COLORS.length];
-                        cast.add(r);
+                        addMember(r);
                         added++;
                     }
                     saveCast();
@@ -2732,7 +2773,7 @@ public class MainActivity extends Activity {
                     r.name = availableName(nm);
                     r.persona = text;
                     r.color = ROLE_COLORS[cast.size() % ROLE_COLORS.length];
-                    cast.add(r);
+                    addMember(r);
                     saveCast();
                     refreshCastBar();
                     renderLog();
@@ -3103,7 +3144,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmClearLog() {
-        newDialog().setTitle("清空聊天和时间线，保留长期记忆和日记？")
+        newDialog().setTitle("清空聊天、关系与表达偏好和时间线，保留长期记忆和日记？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
@@ -3115,6 +3156,7 @@ public class MainActivity extends Activity {
                     JSONArray members = new JSONArray();
                     for (Role role : cast) {
                         role.sinceDiary = 0;
+                        role.relation = new JSONObject();
                         members.put(role.toJson());
                     }
                     edit.putString("cast_" + aid, members.toString())
