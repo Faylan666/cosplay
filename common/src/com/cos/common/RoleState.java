@@ -2,6 +2,7 @@ package com.cos.common;
 
 import org.json.JSONObject;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Replay only the visible turns since the last manual correction. No model calls. */
@@ -10,18 +11,33 @@ public final class RoleState {
     private static final Pattern HURT = Pattern.compile("我骗了你|我故意骗你|我撒谎了|我又失约|我失约了|我背叛了你|我讨厌你|我不信任你|我不相信你|别再来找我");
     private static final Pattern SORRY = Pattern.compile("我错了|对不起|我道歉|我很抱歉|是我的错");
     private static final Pattern PEACE = Pattern.compile("我们和好吧|咱们和好吧|我原谅你了|我们和好了");
-    private static final Pattern CARE = Pattern.compile("谢谢你|多亏了你|我相信你|我信任你|辛苦你了|我支持你|我会陪着你|我喜欢你|我很在乎你|我很感激你");
+    private static final Pattern CARE = Pattern.compile("我相信你|我信任你|我支持你|我会陪着你|我喜欢你|我很在乎你|我很感激你");
+    private static final Pattern THANKS = Pattern.compile("谢谢你|多亏了你|辛苦你了");
     private static final Pattern WORRY = Pattern.compile("我很难过|我好累|我很害怕|我生病了|我不舒服|我受伤了");
-    private static final Pattern REFUSE = Pattern.compile("还没原谅|不能原谅|不想和好|没法原谅|不会原谅|还在生气");
+    private static final Pattern REFUSE = Pattern.compile("还没原谅|不能原谅|不想和好|没法原谅|不会原谅|还在生气|还没准备好原谅|(?:不能|没法|无法|不太敢|不敢|不会)(?:再|马上|立刻)?(?:相信|信任|信)你|不代表.{0,5}(?:原谅|和好|信任)|还没和好");
     private static final Pattern ACCEPT = Pattern.compile("我原谅你了|我接受你的道歉|我们和好了|好[，, ]*我们和好吧");
-    private static final Pattern QUESTION = Pattern.compile("(?:^|(?<=[。！？!?\\n]))[^。！？!?\\n]*[?？]");
+    private static final Pattern SENTENCE = Pattern.compile("[^。！？!?；;\\n]+[。！？!?；;\\n]?");
+    private static final Pattern UNCERTAIN = Pattern.compile(
+            "假如|如果|比如|假设|要是|倘若|你说|他说|她说|有人说|不是我|并非我|没说|并不代表|不等于|不代表我原谅|开玩笑|[?？]|[吗么嘛][。！!；;\\s]*$");
+    private static final Pattern CONDITION = Pattern.compile("[，,](?=如果|假如|要是|假设|倘若)");
     private static final Pattern QUOTE = Pattern.compile("“[^”]*”|「[^」]*」|【[^】]*】|\"[^\"]*\"|（[^）]*）|\\([^)]*\\)");
+    // Skip sentence parsing on neutral turns when replaying long archives.
+    // Each supported phrase has at least one of these characters.
+    private static boolean possibleCue(String text, String markers) {
+        int end = Math.min(text.length(), 800);
+        for (int i = 0; i < end; i++) if (markers.indexOf(text.charAt(i)) >= 0) return true;
+        return false;
+    }
+
     public int trust, closeness;
     public String mood, conflict, impression, avoid;
     public boolean locked, enabled;
     public int length;
     public int turns;
     public String reason = "";
+    private int interactions;
+    private int lastCare = -10, lastHurt = -10;
+    private String lastHurtCue = "";
 
     public static JSONObject read(String raw) {
         try { return new JSONObject(raw); }
@@ -69,20 +85,41 @@ public final class RoleState {
     private static String speech(String raw) {
         String text = raw.substring(0, Math.min(raw.length(), 800));
         if (text.contains("“") || text.contains("「") || text.contains("（") || text.contains("(")
-                || text.contains("【") || text.contains("\"")) text = QUOTE.matcher(text).replaceAll("");
-        if (text.contains("假如") || text.contains("如果") || text.contains("比如") || text.contains("假设")
-                || text.contains("你说") || text.contains("他说") || text.contains("她说")) return "";
-        if (text.indexOf('?') < 0 && text.indexOf('？') < 0) return text;
-        return QUESTION.matcher(text).replaceAll("");
+                || text.contains("【") || text.contains("\"")) text = QUOTE.matcher(text).replaceAll(" ");
+        if (text.indexOf('，') >= 0 || text.indexOf(',') >= 0)
+            text = CONDITION.matcher(text).replaceAll("。");
+        Matcher sentences = SENTENCE.matcher(text);
+        StringBuilder clear = new StringBuilder();
+        while (sentences.find()) {
+            String part = sentences.group().trim();
+            if (!UNCERTAIN.matcher(part).find()) clear.append(part).append('\n');
+        }
+        return clear.toString();
+    }
+
+    private void settle() {
+        if (!mood.isEmpty() && !reason.isEmpty()) mood = conflict.isEmpty() ? "平静" : "谨慎";
     }
 
     private void apply(String user, String reply) {
+        interactions++;
+        if (!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤")
+                && !possibleCue(reply, "谅和气信歉开心兴望")) {
+            settle();
+            return;
+        }
         String text = speech(user);
         String answer = speech(reply);
-        if (HURT.matcher(text).find()) {
-            trust -= 8;
-            closeness -= 4;
-            conflict = "信任或相处方式出现分歧，尚未解决";
+        Matcher hurt = HURT.matcher(text);
+        if (hurt.find()) {
+            // Repeating the same admission during one dispute is not a new incident.
+            if (conflict.isEmpty() || !hurt.group().equals(lastHurtCue) || interactions - lastHurt > 3) {
+                trust -= 8;
+                closeness -= 4;
+            }
+            lastHurtCue = hurt.group();
+            lastHurt = interactions;
+            if (conflict.isEmpty()) conflict = "信任或相处方式出现分歧，尚未解决";
             mood = "受伤、谨慎";
             reason = "玩家表达疏远或承认失信";
         } else if (!conflict.isEmpty() && (SORRY.matcher(text).find() || PEACE.matcher(text).find())) {
@@ -91,14 +128,22 @@ public final class RoleState {
         } else if (WORRY.matcher(text).find()) {
             mood = "担心";
             reason = "玩家提到身体或情绪不适";
-        } else if (CARE.matcher(text).find()) {
-            trust += 2;
-            closeness += 2;
+        } else if (CARE.matcher(text).find() || THANKS.matcher(text).find()) {
+            // Politeness can warm a conversation without establishing trust or settling disputes.
+            if (conflict.isEmpty() && interactions - lastCare > 3) {
+                if (CARE.matcher(text).find()) {
+                    trust += 2;
+                    closeness += 2;
+                } else if (closeness < 55) {
+                    closeness++;
+                }
+            }
+            lastCare = interactions;
             mood = conflict.isEmpty() ? "温暖" : "有些触动，仍有顾虑";
             if (impression.isEmpty()) impression = "表达过感谢、支持或好感";
             reason = "玩家表达感谢、支持或好感";
-        } else if (!mood.isEmpty() && !reason.isEmpty()) {
-            mood = conflict.isEmpty() ? "平静" : "谨慎";
+        } else {
+            settle();
         }
         if (REFUSE.matcher(answer).find()) {
             if (conflict.isEmpty()) conflict = "角色明确表示尚未释怀";
@@ -144,15 +189,15 @@ public final class RoleState {
             if (line == null || isUser(line)) {
                 if (state.enabled && !state.locked && state.turns > after && replies.length() > 0) {
                     boolean direct = !group || (!addressed.isEmpty() ? name.equals(addressed)
-                            : name.equals(first) || user.contains("你们") || user.contains("大家"));
+                            : !user.trim().startsWith("@") && (name.equals(first) || user.contains("你们") || user.contains("大家")));
                     if (direct) state.apply(user, replies.toString());
                 }
                 if (line == null) break;
                 state.turns++;
-                user = ChatApi.string(line, "content");
+                user = ChatApi.string(line, "content").trim();
                 first = addressed = "";
                 replies.setLength(0);
-            } else if (!"narrator".equals(line.optString("who"))) {
+            } else if (state.enabled && !state.locked && state.turns > after && !"narrator".equals(line.optString("who"))) {
                 String speaker = ChatApi.string(line, "name");
                 if (first.isEmpty()) first = speaker;
                 if (group && speaker.length() > addressed.length() && (user.contains("@" + speaker)
@@ -183,7 +228,7 @@ public final class RoleState {
             if (!mood.isEmpty()) out.append("，情绪：").append(DiaryMemory.excerpt(mood, 40));
             if (!conflict.isEmpty()) out.append("，未解决：").append(DiaryMemory.excerpt(conflict, 120));
             if (!impression.isEmpty()) out.append("，印象：").append(DiaryMemory.excerpt(impression, 120));
-            out.append("。仅影响语气，尊重人设和聊天事实，不复述状态，不虚构缘由。道歉不等于和解，亲近不等于恋爱。\n");
+            out.append("。仅影响语气，尊重人设和聊天事实，不复述状态，不虚构缘由。接受道歉不等于恢复信任，亲近不等于恋爱。\n");
         }
         if (length != 0) out.append(name).append("的回复长度：").append(LENGTHS[length]).append("。\n");
         if (!avoid.isEmpty()) out.append(name).append("尽量避开以下措辞或动作（只作表达偏好）：")

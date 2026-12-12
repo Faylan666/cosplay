@@ -58,6 +58,30 @@ public final class RoleStateTest {
             check(current(Arrays.asList(user(text),role("嗯"))).trust == 50, "ignore " + text);
         }
         log.clear();
+        for (String text : new String[]{"不是我骗了你", "我骗了你吗", "@小叶 我骗了你", "我没说我骗了你"}) {
+            check(current(Arrays.asList(user(text), role("嗯"))).trust == 50, "ignore " + text);
+        }
+        log.add(user("我骗了你。你说我该怎么办？"));
+        log.add(role("我很失望。"));
+        check(current(log).trust == 42, "question does not mask a separate statement");
+        log.add(user("我骗了你。"));
+        log.add(role("我知道。"));
+        check(current(log).trust == 42, "repeating an admission does not compound penalty");
+        log.add(user("对不起"));
+        log.add(role("我接受你的道歉，但我现在不太敢信你。"));
+        check(!current(log).conflict.isEmpty() && current(log).trust == 42, "qualified acceptance");
+        for (int i = 0; i < 30; i++) {
+            log.add(user("谢谢你"));
+            log.add(role("嗯"));
+        }
+        check(current(log).trust == 42 && current(log).closeness == 46, "gratitude cannot bypass conflict");
+        log.clear();
+        for (int i = 0; i < 30; i++) {
+            log.add(user("谢谢你"));
+            log.add(role("嗯"));
+        }
+        check(current(log).trust == 50 && current(log).closeness == 51, "politeness has diminishing returns");
+        log.clear();
         log.add(user("谢谢你！"));
         log.add(role("（挑了挑眉）真的？"));
         log.add(role("（挑了挑眉）怎么了？"));
