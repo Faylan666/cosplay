@@ -30,6 +30,8 @@ import org.json.JSONObject;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ChatControls;
+import com.cos.common.ReplyChoices;
 import com.cos.common.ChatDraft;
 import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
@@ -324,9 +326,13 @@ public class MainActivity extends Activity {
         sendBtn.setBackground(makeRound(C_PRIMARY, dp(20), 0));
         sendBtn.setImageDrawable(new SendIcon(isDarkMode() ? 0xFF1A1819 : 0xFFFFFFFF));
         sendBtn.setContentDescription("发送消息，长按重试最后一条回复");
-        sendBtn.setOnClickListener(v -> sendReply(false));
+        sendBtn.setOnClickListener(v -> {
+            if (sending) stopReply();
+            else sendReply(false);
+        });
         sendBtn.setOnLongClickListener(v -> {
-            sendReply(true);
+            if (sending) stopReply();
+            else sendReply(true);
             return true;
         });
         inputBar.addView(sendBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -390,6 +396,10 @@ public class MainActivity extends Activity {
         @Override public void draw(android.graphics.Canvas c) {
             android.graphics.Rect b = getBounds();
             float w = b.width(), h = b.height();
+            if (getLevel() == 1) {
+                c.drawRect(w * .32f, h * .32f, w * .68f, h * .68f, p);
+                return;
+            }
             android.graphics.Path path = new android.graphics.Path();
             path.moveTo(w * 0.50f, h * 0.22f);
             path.lineTo(w * 0.80f, h * 0.50f);
@@ -412,6 +422,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderHistory() {
+        choiceRow = null;
         retryRow = null;
         removePreview();
         removeTyping();
@@ -435,8 +446,10 @@ public class MainActivity extends Activity {
                     who = "assistant".equals(m.optString("role", "")) ? "char" : "user";
                 }
                 renderOne(who, m.optString("name", ""), m.optString("content", ""));
+                bindMessage(m);
             } catch (Exception ignored) { }
         }
+        showChoices();
         scrollToBottom();
     }
 
@@ -481,7 +494,6 @@ public class MainActivity extends Activity {
         tv.setTextSize(15);
         tv.setTextColor(bubbleTextColor(mine));
         tv.setLineSpacing(dp(2), 1f);
-        tv.setTextIsSelectable(true);
         tv.setBackground(makeRound(mine ? C_PRIMARY : C_BG_CARD, dp(14),
                 mine ? 0 : (isGuest ? C_PRIMARY_DARK : C_BORDER)));
         tv.setPadding(dp(13), dp(10), dp(13), dp(10));
@@ -518,18 +530,10 @@ public class MainActivity extends Activity {
         String mainName = slotName(activeSlot);
         java.util.List<String[]> segs = splitSegments(answer, mainName);
 
-        if (segs.isEmpty()) {
-            // 无标签：整段作为主角发言
-            addMessage("char", "", answer);
-            renderOne("char", "", answer);
-            return;
-        }
-
-        for (String[] seg : segs) {
-            String kind = seg[0], name = seg[1], body = seg[2];
-            addMessage(kind, name, body);
-            renderOne(kind, name, body);
-        }
+        List<JSONObject> turn = new ArrayList<>();
+        if (segs.isEmpty()) turn.add(ReplyChoices.line("char", "", answer));
+        for (String[] seg : segs) turn.add(ReplyChoices.line(seg[0], seg[1], seg[2]));
+        commitTurn(turn);
     }
 
     /** 把带标签的文本拆成 [{kind,name,content}]。按标签位置切，同行多标签也能拆。 */
@@ -635,6 +639,10 @@ public class MainActivity extends Activity {
     // ================= 发送 =================
 
     private void offerRetry() {
+        if (generatingChoice) {
+            generatingChoice = false;
+            showChoices();
+        }
         if (ChatApi.lastUserMessage(history).isEmpty()) return;
         if (retryRow != null) msgContainer.removeView(retryRow);
         android.widget.Button button = new android.widget.Button(this);
@@ -645,9 +653,103 @@ public class MainActivity extends Activity {
         scrollToBottom();
     }
 
+    private View choiceRow;
+    private boolean generatingChoice;
+
+    private void setSending(boolean active) {
+        sending = active;
+        if (sendBtn != null) {
+            sendBtn.setContentDescription(active ? "停止生成" : "发送消息，长按重试最后一条回复");
+            sendBtn.setImageLevel(active ? 1 : 0);
+            sendBtn.invalidate();
+        }
+    }
+
+    private void stopReply() {
+        cancelChat();
+        renderHistory();
+        offerRetry();
+        toast("已停止，未完成的回复不会保存");
+    }
+
+    private void bindMessage(JSONObject message) {
+        View row = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
+        ChatControls.bind(row, this::newDialog, message.optString("content"), value -> {
+            if (sending || slotId(activeSlot).equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
+            if (!history.contains(message)) { toast("消息已变化"); return; }
+            try {
+                message.put("content", value);
+                saveHistory();
+                renderHistory();
+                offerRetry();
+            } catch (org.json.JSONException e) {
+                toast("修改失败");
+            }
+        });
+    }
+
+    private boolean recorded(int player) {
+        String id = slotId(activeSlot);
+        return prefs.getInt("diaryAnchor_" + id, 0) > player + 1;
+    }
+
+    private void showChoices() {
+        if (choiceRow != null) msgContainer.removeView(choiceRow);
+        choiceRow = null;
+        int p = ReplyChoices.player(history);
+        if (sending || p < 0 || p + 1 >= history.size() || recorded(p)) return;
+        JSONObject user = history.get(p);
+        int count = ReplyChoices.count(user);
+        int index = ReplyChoices.index(user);
+        choiceRow = ChatControls.choices(this, C_PRIMARY_DARK, index, count,
+                () -> changeChoice((index + count - 1) % count),
+                () -> changeChoice((index + 1) % count), () -> changeChoice(-1));
+        msgContainer.addView(choiceRow);
+    }
+
+    private void changeChoice(int target) {
+        if (sending) return;
+        int p = ReplyChoices.player(history);
+        if (p < 0 || recorded(p)) { toast("这一轮已记入日记"); return; }
+        if (slotId(activeSlot).equals(diaryTarget)) { toast("正在写日记，请稍后再试"); return; }
+        if (target < 0) {
+            sendReply(true, true);
+        } else if (ReplyChoices.choose(history, target, null)) {
+            saveHistory();
+            renderHistory();
+        } else toast("候选回复无效");
+    }
+
+    private void commitTurn(List<JSONObject> turn) {
+        if (generatingChoice) {
+            int p = ReplyChoices.player(history);
+            if (p < 0 || !ReplyChoices.choose(history, ReplyChoices.count(history.get(p)), turn)) {
+                toast("未能保存候选回复");
+                return;
+            }
+            saveHistory();
+            renderHistory();
+            return;
+        }
+        history.addAll(turn);
+        saveHistory();
+        for (JSONObject line : turn) {
+            renderOne(line.optString("who"), line.optString("name"), line.optString("content"));
+            bindMessage(line);
+        }
+        showChoices();
+    }
+
     private void sendReply(boolean retry) {
+        sendReply(retry, false);
+    }
+
+    private void sendReply(boolean retry, boolean alternate) {
         if (sending) { toast("还在回复中…"); return; }
-        String text = retry ? ChatApi.lastUserMessage(history) : input.getText().toString().trim();
+        int player = ReplyChoices.player(history);
+        if (alternate && (player < 0 || ReplyChoices.count(history.get(player)) >= ReplyChoices.LIMIT)) return;
+        String text = alternate ? history.get(player).optString("content")
+                : retry ? ChatApi.lastUserMessage(history) : input.getText().toString().trim();
         if (text.isEmpty()) {
             if (retry) toast("没有可以重试的用户消息");
             return;
@@ -659,22 +761,28 @@ public class MainActivity extends Activity {
         int generation = ++requestGeneration;
         int slotIndex = activeSlot;
         String sid = slotId(slotIndex);
+        generatingChoice = alternate;
         if (retry) {
             renderHistory();
         } else {
+            // Sending the next message confirms the currently visible variant.
+            if (player >= 0) ReplyChoices.discard(history.get(player));
             input.setText("");
             if (history.isEmpty()) msgContainer.removeAllViews();
             addMessage("user", text);
             ChatDraft.save(prefs, sid, "");
             renderOne("user", "", text);
+            bindMessage(history.get(history.size() - 1));
         }
+        if (choiceRow != null) msgContainer.removeView(choiceRow);
+        choiceRow = null;
         makeTypingRow();
         scrollToBottom();
         try {
             JSONObject body = buildChatBody(slotIndex);
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             chatRequest = request;
-            sending = true;
+            setSending(true);
             new Thread(() -> streamCompletion(request, body, generation, sid)).start();
         } catch (Exception e) {
             removeTyping();
@@ -874,14 +982,15 @@ public class MainActivity extends Activity {
             sysBuf.append("4. 每句话都带着此刻的细节：刚才发生了什么、手里正拿着什么、外面什么天色。\n");
             sysBuf.append("   句子贴着眼前的具体处境走，自然就不会空转。\n");
             sysBuf.append("5. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
-            sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.NARRATION_RULES);
+            sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
         String mainName = slotName(slotIndex);
         // 只发送最近 HIST_WINDOW 条（存档仍保存全量），切断“照抄自己前几轮”的闭环
-        int fromIdx = Math.max(0, history.size() - HIST_WINDOW);
-        for (int hi = fromIdx; hi < history.size(); hi++) {
+        int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
+        int fromIdx = Math.max(0, end - HIST_WINDOW);
+        for (int hi = fromIdx; hi < end; hi++) {
             JSONObject h = history.get(hi);
             String who = h.optString("who", "");
             if (TextUtils.isEmpty(who)) {
@@ -940,7 +1049,7 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!isCurrent(generation, sid)) return;
                 chatRequest = null;
-                sending = false;
+                setSending(false);
                 removeTyping();
                 removePreview();
                 if (answer.isEmpty()) {
@@ -948,7 +1057,8 @@ public class MainActivity extends Activity {
                     offerRetry();
                 } else {
                     commitAnswer(answer);
-                    maybeAutoDiary(activeSlot, sid);
+                    if (!generatingChoice) maybeAutoDiary(activeSlot, sid);
+                    generatingChoice = false;
                 }
                 scrollToBottom();
             });
@@ -956,7 +1066,7 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!isCurrent(generation, sid)) return;
                 chatRequest = null;
-                sending = false;
+                setSending(false);
                 removeTyping();
                 removePreview();
                 addBubble("⚠️ 请求失败：" + e.getMessage());
@@ -1057,6 +1167,7 @@ public class MainActivity extends Activity {
             edit.putInt(counter, Math.max(0, prefs.getInt(counter, 0) - interval));
         }
         writeDiaries(sid, saved, edit);
+        if (visible && !sending) showChoices();
         if (visible) toast("写好了日记（共 " + saved.size() + " 篇）");
     }
 
@@ -2404,6 +2515,7 @@ public class MainActivity extends Activity {
         autoCb.setChecked(prefs.getBoolean("autoDiary", true));
         autoCb.setPadding(0, dp(12), 0, dp(4));
         box.addView(autoCb);
+        android.widget.RadioGroup pace = ChatControls.pace(box, C_TEXT_MAIN, prefs.getInt("pace", 1));
 
         ScrollView wrapper = new ScrollView(this);
         wrapper.addView(box);
@@ -2428,6 +2540,7 @@ public class MainActivity extends Activity {
                     .putInt("memoryCount", parseInt(memEt.getText().toString(), 5, 0, 30))
                     .putInt("diaryEvery", parseInt(everyEt.getText().toString(), 6, 1, 100))
                     .putBoolean("autoDiary", autoCb.isChecked())
+                    .putInt("pace", pace.getCheckedRadioButtonId() - 100)
                     .putBoolean("guestEnabled", guestCb.isChecked())
                     .putInt("sanitizeLevel", sanValues[chosenSan[0]])
                     .putBoolean("darkMode", darkCb.isChecked())
@@ -2477,10 +2590,11 @@ public class MainActivity extends Activity {
 
     private void cancelChat() {
         requestGeneration++;
+        generatingChoice = false;
         removePreview();
         if (chatRequest != null) chatRequest.cancel();
         chatRequest = null;
-        sending = false;
+        setSending(false);
         removeTyping();
     }
 
@@ -2503,10 +2617,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (sending) {
-            cancelChat();
-            renderHistory();
-            offerRetry();
-            toast("已中断");
+            stopReply();
             return;
         }
         super.onBackPressed();

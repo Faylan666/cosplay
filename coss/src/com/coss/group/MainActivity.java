@@ -30,6 +30,8 @@ import org.json.JSONObject;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ChatControls;
+import com.cos.common.ReplyChoices;
 import com.cos.common.ChatDraft;
 import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
@@ -894,9 +896,13 @@ public class MainActivity extends Activity {
         sendBtn.setBackground(round(C_PRIMARY, dp(20), 0));
         sendBtn.setImageDrawable(new SendIcon(isDarkMode() ? 0xFF14161B : 0xFFFFFFFF));
         sendBtn.setContentDescription("发送消息，长按重试最后一条回复");
-        sendBtn.setOnClickListener(v -> sendReply(false));
+        sendBtn.setOnClickListener(v -> {
+            if (sending) stopReply();
+            else sendReply(false);
+        });
         sendBtn.setOnLongClickListener(v -> {
-            sendReply(true);
+            if (sending) stopReply();
+            else sendReply(true);
             return true;
         });
         inputBar.addView(sendBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -958,6 +964,10 @@ public class MainActivity extends Activity {
         @Override public void draw(android.graphics.Canvas c) {
             android.graphics.Rect b = getBounds();
             float w = b.width(), h = b.height();
+            if (getLevel() == 1) {
+                c.drawRect(w * .32f, h * .32f, w * .68f, h * .68f, p);
+                return;
+            }
             android.graphics.Path path = new android.graphics.Path();
             path.moveTo(w * 0.50f, h * 0.22f);
             path.lineTo(w * 0.80f, h * 0.50f);
@@ -986,6 +996,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderLog() {
+        choiceRow = null;
         retryRow = null;
         removePreview();
         removeTyping();
@@ -1005,7 +1016,9 @@ public class MainActivity extends Activity {
         for (JSONObject o : log) {
             bubble(messageWho(o), o.optString("name", ""),
                     o.optString("content", ""), false);
+            bindMessage(o);
         }
+        showChoices();
         scrollToBottom();
     }
 
@@ -1043,7 +1056,6 @@ public class MainActivity extends Activity {
         body.setTextSize(15);
         body.setTextColor(bubbleTextColor(mine));
         body.setLineSpacing(dp(2), 1f);
-        body.setTextIsSelectable(true);
         body.setBackground(round(mine ? C_PRIMARY : C_BG_CARD, dp(14),
                 mine ? 0 : C_BORDER));
         body.setPadding(dp(13), dp(10), dp(13), dp(10));
@@ -1102,6 +1114,10 @@ public class MainActivity extends Activity {
     // ================= 发送 =================
 
     private void offerRetry() {
+        if (generatingChoice) {
+            generatingChoice = false;
+            showChoices();
+        }
         if (ChatApi.lastUserMessage(log).isEmpty()) return;
         if (retryRow != null) msgContainer.removeView(retryRow);
         android.widget.Button button = new android.widget.Button(this);
@@ -1112,9 +1128,106 @@ public class MainActivity extends Activity {
         scrollToBottom();
     }
 
+    private View choiceRow;
+    private boolean generatingChoice;
+
+    private void setSending(boolean active) {
+        sending = active;
+        if (sendBtn != null) {
+            sendBtn.setContentDescription(active ? "停止生成" : "发送消息，长按重试最后一条回复");
+            sendBtn.setImageLevel(active ? 1 : 0);
+            sendBtn.invalidate();
+        }
+    }
+
+    private void stopReply() {
+        cancelChat();
+        renderLog();
+        offerRetry();
+        toast("已停止，未完成的回复不会保存");
+    }
+
+    private void bindMessage(JSONObject message) {
+        View row = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
+        ChatControls.bind(row, this::newDialog, message.optString("content"), value -> {
+            if (sending || archName().equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
+            if (!log.contains(message)) { toast("消息已变化"); return; }
+            try {
+                message.put("content", value);
+                saveLog();
+                renderLog();
+                offerRetry();
+            } catch (org.json.JSONException e) {
+                toast("修改失败");
+            }
+        });
+    }
+
+    private boolean recorded(int player) {
+        String id = archName();
+        for (Role role : cast) {
+            if (prefs.getInt("diaryAnchor_" + id + "_" + role.name, 0) > player + 1) return true;
+        }
+        return false;
+    }
+
+    private void showChoices() {
+        if (choiceRow != null) msgContainer.removeView(choiceRow);
+        choiceRow = null;
+        int p = ReplyChoices.player(log);
+        if (sending || p < 0 || p + 1 >= log.size() || recorded(p)) return;
+        JSONObject user = log.get(p);
+        int count = ReplyChoices.count(user);
+        int index = ReplyChoices.index(user);
+        choiceRow = ChatControls.choices(this, C_PRIMARY, index, count,
+                () -> changeChoice((index + count - 1) % count),
+                () -> changeChoice((index + 1) % count), () -> changeChoice(-1));
+        msgContainer.addView(choiceRow);
+    }
+
+    private void changeChoice(int target) {
+        if (sending) return;
+        int p = ReplyChoices.player(log);
+        if (p < 0 || recorded(p)) { toast("这一轮已记入日记"); return; }
+        if (archName().equals(diaryTarget)) { toast("正在写日记，请稍后再试"); return; }
+        if (target < 0) {
+            sendReply(true, true);
+        } else if (ReplyChoices.choose(log, target, null)) {
+            saveLog();
+            renderLog();
+        } else toast("候选回复无效");
+    }
+
+    private void commitTurn(List<JSONObject> turn) {
+        if (generatingChoice) {
+            int p = ReplyChoices.player(log);
+            if (p < 0 || !ReplyChoices.choose(log, ReplyChoices.count(log.get(p)), turn)) {
+                toast("未能保存候选回复");
+                return;
+            }
+            saveLog();
+            renderLog();
+            return;
+        }
+        log.addAll(turn);
+        saveLog();
+        for (JSONObject line : turn) {
+            bubble(line.optString("who"), line.optString("name"), line.optString("content"), true);
+            bindMessage(line);
+        }
+        showChoices();
+    }
+
     private void sendReply(boolean retry) {
+        sendReply(retry, false);
+    }
+
+    private void sendReply(boolean retry, boolean alternate) {
         if (sending) { toast("还在回复中…"); return; }
-        String text = retry ? ChatApi.lastUserMessage(log) : input.getText().toString().trim();
+        int player = ReplyChoices.player(log);
+        if (alternate && (player < 0 || ReplyChoices.count(log.get(player)) >= ReplyChoices.LIMIT)) return;
+        String text = alternate ? log.get(player).optString("content")
+                : retry ? ChatApi.lastUserMessage(log) : input.getText().toString().trim();
         if (text.isEmpty()) {
             if (retry) toast("没有可以重试的用户消息");
             return;
@@ -1128,12 +1241,24 @@ public class MainActivity extends Activity {
 
         Role requestedSpeaker = turnCast.contains(queuedSpeaker) ? queuedSpeaker : null;
         Role speaker = requestedSpeaker == null ? findMention(text, cast) : requestedSpeaker;
+        if (alternate) {
+            JSONObject source = log.get(player);
+            String original = source.optString("replySpeaker", "");
+            if (!source.has("replySpeaker") && roundRobin && log.size() == player + 2) {
+                original = log.get(player + 1).optString("name", "");
+            }
+            speaker = null;
+            if (!original.isEmpty()) {
+                for (Role role : turnCast) if (original.equals(role.name)) speaker = role;
+                if (speaker == null) { toast("原发言成员已移除或静音"); return; }
+            }
+        }
         if (speaker != null && speaker.muted) {
             toast("「" + speaker.name + "」已静音，请先取消静音或改点其他成员");
             return;
         }
         int nextCursor = roundCursor;
-        if (speaker == null && roundRobin) {
+        if (!alternate && speaker == null && roundRobin) {
             int index = nextRoundRobinIndex();
             speaker = cast.get(index);
             nextCursor = (index + 1) % cast.size();
@@ -1144,21 +1269,27 @@ public class MainActivity extends Activity {
         int generation = ++requestGeneration;
         if (retryRow != null) msgContainer.removeView(retryRow);
         retryRow = null;
+        generatingChoice = alternate;
         if (retry) {
             renderLog();
         } else {
+            // Sending the next message confirms the currently visible variant.
+            if (player >= 0) ReplyChoices.discard(log.get(player));
             input.setText("");
             if (log.isEmpty()) msgContainer.removeAllViews();
             append("user", "", text);
             ChatDraft.save(prefs, aid, "");
             bubble("user", "", text, false);
+            bindMessage(log.get(log.size() - 1));
         }
+        if (choiceRow != null) msgContainer.removeView(choiceRow);
+        choiceRow = null;
         showTyping(who == null ? "" : who);
         try {
             JSONObject body = speaker == null ? buildStageBody(turnCast) : buildSpeakerBody(speaker, turnCast);
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             chatRequest = request;
-            sending = true;
+            setSending(true);
             final int cursor = nextCursor;
             int orderRevision = roundOrderRevision;
             String fallbackSpeaker = turnCast.get(0).name;
@@ -1220,7 +1351,7 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!isCurrent(generation, aid)) return;
                 chatRequest = null;
-                sending = false;
+                setSending(false);
                 removeTyping();
                 removePreview();
                 if (answer.isEmpty()) {
@@ -1228,16 +1359,17 @@ public class MainActivity extends Activity {
                     offerRetry();
                     return;
                 }
+                List<JSONObject> turn = new ArrayList<>();
                 if (who != null) {
-                    showReply("assistant", who, answer);
+                    turn.add(ReplyChoices.line("assistant", who, answer));
                 } else {
                     List<String[]> lines = parseStage(answer);
                     boolean posted = lines.isEmpty();
-                    if (posted) showReply("assistant", fallbackSpeaker, answer);
+                    if (posted) turn.add(ReplyChoices.line("assistant", fallbackSpeaker, answer));
                     for (String[] line : lines) {
-                        if ("__narrator__".equals(line[0])) showReply("narrator", "", line[1]);
+                        if ("__narrator__".equals(line[0])) turn.add(ReplyChoices.line("narrator", "", line[1]));
                         else if (isMuted(line[0])) continue;
-                        else showReply("assistant", line[0], line[1]);
+                        else turn.add(ReplyChoices.line("assistant", line[0], line[1]));
                         posted = true;
                     }
                     if (!posted) {
@@ -1245,6 +1377,15 @@ public class MainActivity extends Activity {
                         offerRetry();
                         return;
                     }
+                }
+                if (!generatingChoice) {
+                    try { log.get(log.size() - 1).put("replySpeaker", who == null ? "" : who); }
+                    catch (org.json.JSONException ignored) { }
+                }
+                commitTurn(turn);
+                if (generatingChoice) {
+                    generatingChoice = false;
+                    return;
                 }
                 advanceRoundCursor(orderRevision, nextCursor);
                 if (requestedSpeaker != null && requestedSpeaker == queuedSpeaker) {
@@ -1258,18 +1399,13 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!isCurrent(generation, aid)) return;
                 chatRequest = null;
-                sending = false;
+                setSending(false);
                 removeTyping();
                 removePreview();
                 bubble("narrator", "", "⚠️ 请求失败：" + e.getMessage(), false);
                 offerRetry();
             });
         }
-    }
-
-    private void showReply(String who, String name, String text) {
-        append(who, name, text);
-        bubble(who, name, text, true);
     }
 
     private void advanceRoundCursor(int revision, int nextCursor) {
@@ -1371,6 +1507,7 @@ public class MainActivity extends Activity {
             edit.putString("cast_" + aid, entries.toString());
         }
         writeDiaries(aid, saved, edit);
+        if (visible && !sending) showChoices();
         if (visible) toast(name + " 写了一篇日记");
     }
 
@@ -1404,7 +1541,8 @@ public class MainActivity extends Activity {
         sys.put("content", extraSystem);
         msgs.put(sys);
 
-        for (int i = Math.max(0, log.size() - HIST_WINDOW); i < log.size(); i++) {
+        int end = generatingChoice ? ReplyChoices.player(log) + 1 : log.size();
+        for (int i = Math.max(0, end - HIST_WINDOW); i < end; i++) {
             JSONObject o = log.get(i);
             String who = messageWho(o);
             if ("narrator".equals(who)) continue;
@@ -1593,7 +1731,7 @@ public class MainActivity extends Activity {
         sb.append("3. 如果用户点名找了其他人，你可以不接话，或只说一句插话。\n");
         sb.append("4. 口语化、简短自然，像群里真人聊天。\n");
         sb.append("5. 让这句话贴着此刻的具体处境走：刚才发生了什么、手里在做什么。\n");
-        sb.append(ChatPerspective.ROLE_RULES);
+        sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1)));
 
         JSONArray msgs = buildMessages(sb.toString());
         JSONObject body = new JSONObject();
@@ -1661,7 +1799,7 @@ public class MainActivity extends Activity {
         }
         sb.append("8. 每个人说话的句式和节奏都不一样，别让几个人听起来像同一个人。\n");
         sb.append("9. 让发言贴着此刻的具体处境走：刚才发生了什么、谁手里在做什么。\n");
-        sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.NARRATION_RULES);
+        sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
 
         JSONArray msgs = buildMessages(sb.toString());
         JSONObject body = new JSONObject();
@@ -2783,6 +2921,7 @@ public class MainActivity extends Activity {
         autoCb.setChecked(prefs.getBoolean("autoDiary", true));
         autoCb.setPadding(0, dp(12), 0, dp(4));
         box.addView(autoCb);
+        android.widget.RadioGroup pace = ChatControls.pace(box, C_TEXT_MAIN, prefs.getInt("pace", 1));
 
         ScrollView wrapper = new ScrollView(this);
         wrapper.addView(box);
@@ -2812,6 +2951,7 @@ public class MainActivity extends Activity {
                     .putInt("memoryCount", mem)
                     .putInt("diaryEvery", every)
                     .putBoolean("autoDiary", autoCb.isChecked())
+                    .putInt("pace", pace.getCheckedRadioButtonId() - 100)
                     .putBoolean("guestEnabled", guestCb.isChecked())
                     .putInt("sanitizeLevel", sanValues[chosenSan[0]])
                     .putBoolean("darkMode", darkCb.isChecked())
@@ -2885,10 +3025,11 @@ public class MainActivity extends Activity {
 
     private void cancelChat() {
         requestGeneration++;
+        generatingChoice = false;
         removePreview();
         if (chatRequest != null) chatRequest.cancel();
         chatRequest = null;
-        sending = false;
+        setSending(false);
         removeTyping();
     }
 
@@ -2911,10 +3052,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (sending) {
-            cancelChat();
-            renderLog();
-            offerRetry();
-            toast("已中断");
+            stopReply();
             return;
         }
         super.onBackPressed();
