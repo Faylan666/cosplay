@@ -29,13 +29,22 @@ public final class DiaryPrompt {
 
     public static JSONObject build(String model, String author, String playerName, JSONArray transcript)
             throws JSONException {
+        return build(model, author, playerName, transcript, 0);
+    }
+
+    public static final String[] STYLES = {"自然", "简洁纪实", "口语随笔", "细腻克制"};
+
+    public static JSONObject build(String model, String author, String playerName, JSONArray transcript, int style)
+            throws JSONException {
         if (transcript.length() == 0) return null;
 
         JSONObject material = new JSONObject().put("日记作者", author).put("对话片段", transcript);
         String name = playerName.trim();
         if (!name.isEmpty()) material.put("玩家名字", name);
+        String instructions = INSTRUCTIONS + "只在片段明确给出玩家性别时才可用对应代词。否则只用玩家名字或省略主语，全文不用他、她、TA。姓名可以重复。";
+        if (style > 0 && style < STYLES.length) instructions += "文风：" + STYLES[style] + "，不补充事实。";
         JSONArray messages = new JSONArray()
-                .put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS))
+                .put(new JSONObject().put("role", "system").put("content", instructions))
                 .put(new JSONObject().put("role", "user").put("content", material.toString()));
         return new JSONObject().put("model", model).put("stream", false)
                 .put("temperature", 0.2).put("messages", messages);

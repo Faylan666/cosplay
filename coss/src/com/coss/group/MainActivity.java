@@ -30,6 +30,9 @@ import org.json.JSONObject;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.StoryBook;
+import com.cos.common.StoryDialogs;
+import com.cos.common.DiarySource;
 import com.cos.common.ChatControls;
 import com.cos.common.ReplyChoices;
 import com.cos.common.ChatDraft;
@@ -231,6 +234,7 @@ public class MainActivity extends Activity {
 
     /** 一条日记。字段对齐原版导出格式。 */
     static class Diary implements DiaryMemory.Entry {
+        JSONArray sources;
         int memoryMode = DiaryMemory.RECENT;
 
         @Override public int memoryMode() { return memoryMode; }
@@ -249,6 +253,7 @@ public class MainActivity extends Activity {
                 o.put("time", time);
                 o.put("content", content);
                 o.put("mood", mood);
+                if (sources != null) o.put("sources", sources);
                 if (memoryMode != DiaryMemory.RECENT) o.put("memoryMode", memoryMode);
                 return o;
             } catch (Exception e) { return new JSONObject(); }
@@ -261,6 +266,7 @@ public class MainActivity extends Activity {
             d.time = o.optString("time", "");
             d.content = o.optString("content", "");
             d.mood = o.optString("mood", "");
+            d.sources = o.optJSONArray("sources");
             d.memoryMode = DiaryMemory.normalize(o.optInt("memoryMode"));
             return d;
         }
@@ -409,6 +415,7 @@ public class MainActivity extends Activity {
         if (removingCurrent) cancelChat();
         android.content.SharedPreferences.Editor ed = prefs.edit()
                 .remove("cast_" + id).remove("log_" + id).remove("diary_" + id)
+                .remove("memories_" + id).remove("timeline_" + id).remove("diaryStyles_" + id)
                 .remove("world_" + id).remove("scene_" + id)
                 .remove("me_name_" + id).remove("me_persona_" + id)
                 .remove(ChatDraft.key(id));
@@ -721,7 +728,7 @@ public class MainActivity extends Activity {
         newDialog().setTitle("查看谁的记忆？")
                 .setItems(names, (dialog, which) -> {
                     List<Diary> selected = recentDiaries(names[which], prefs.getInt("memoryCount", 5), activeArch);
-                    StringBuilder preview = new StringBuilder();
+                    StringBuilder preview = new StringBuilder(new StoryBook(prefs, archName()).context(log, false));
                     for (Diary d : selected) {
                         preview.append(diaryLabel(d)).append('\n')
                                 .append(DiaryMemory.excerpt(d.content, roundRobin ? 600 : 400)).append("\n\n");
@@ -1415,8 +1422,10 @@ public class MainActivity extends Activity {
     private static final class DiaryJob {
         final String name;
         final JSONObject body;
+        final JSONArray sources;
 
-        DiaryJob(String name, JSONObject body) {
+        DiaryJob(String name, JSONObject body, JSONArray sources) {
+            this.sources = sources;
             this.name = name;
             this.body = body;
         }
@@ -1444,7 +1453,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject body = buildDiaryBody(role, activeArch, total);
                 if (body != null) {
-                    jobs.add(new DiaryJob(role.name, body));
+                    jobs.add(new DiaryJob(role.name, body, DiarySource.capture(log, diaryStart(aid, role.name, total), total)));
                 } else if (interval > 0) {
                     role.sinceDiary = 0;
                 }
@@ -1466,6 +1475,7 @@ public class MainActivity extends Activity {
                 if (request.isCancelled()) break;
                 try {
                     DiaryReply reply = DiaryReply.parse(request.execute(job.body, null));
+                    reply.sources = job.sources;
                     ui.post(() -> finishDiary(request, aid, job.name, total, interval, timestamp, reply, null));
                 } catch (Exception e) {
                     ui.post(() -> finishDiary(request, aid, job.name, total, interval, timestamp, null, e));
@@ -1495,7 +1505,15 @@ public class MainActivity extends Activity {
         diary.content = reply.content;
         diary.mood = reply.mood;
         List<Diary> saved = readDiaries(aid);
-        saved.add(diary);
+        diary.sources = reply.sources;
+        boolean duplicate = false;
+        for (Diary prior : saved) {
+            if (prior.date.equals(diary.date) && prior.role.equals(diary.role) && prior.content.trim().equals(diary.content.trim())) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) saved.add(diary);
         SharedPreferences.Editor edit = prefs.edit().putInt("diaryAnchor_" + aid + "_" + name, total);
         if (interval > 0) {
             List<Role> members = visible ? cast : readCast(aid);
@@ -1508,28 +1526,19 @@ public class MainActivity extends Activity {
         }
         writeDiaries(aid, saved, edit);
         if (visible && !sending) showChoices();
+        if (duplicate) { if (visible) toast("已跳过当天重复日记"); return; }
         if (visible) toast(name + " 写了一篇日记");
     }
 
+    private int diaryStart(String id, String role, int end) {
+        int anchor = prefs.getInt("diaryAnchor_" + id + "_" + role, 0);
+        return DiarySource.start(anchor, end, prefs.getInt("diarySpan", 20));
+    }
+
     private JSONObject buildDiaryBody(Role r, int archive, int end) throws Exception {
-        String aid = archId(archive);
-        JSONArray transcript = new JSONArray();
-        int anchor = prefs.getInt("diaryAnchor_" + aid + "_" + r.name, 0);
-        if (anchor < 0 || anchor > end) anchor = 0;
-        int from = Math.max(anchor, end - Math.max(1, prefs.getInt("diarySpan", 20)));
-        for (int i = from; i < end; i++) {
-            JSONObject entry = log.get(i);
-            String who = messageWho(entry);
-            if ("narrator".equals(who)) continue;
-            String name = ChatApi.string(entry, "name");
-            String content = ChatApi.string(entry, "content");
-            if (content.trim().isEmpty()) continue;
-            String speaker = name.isEmpty() ? "某人" : name;
-            if ("user".equals(who)) speaker = "玩家";
-            else if (r.name.equals(name)) speaker = "我";
-            transcript.put(new JSONObject().put("发言者", speaker).put("内容", content));
-        }
-        return DiaryPrompt.build(getModel(), r.name, myName(archive), transcript);
+        String id = archId(archive);
+        JSONArray transcript = DiarySource.transcript(log, diaryStart(id, r.name, end), end, r.name, true);
+        return DiaryPrompt.build(getModel(), r.name, myName(archive), transcript, styles(id).optInt(r.name));
     }
 
     /** 构造共享的对话历史（转成 OpenAI messages）。 */
@@ -1538,7 +1547,7 @@ public class MainActivity extends Activity {
 
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
-        sys.put("content", extraSystem);
+        sys.put("content", new StoryBook(prefs, archName()).context(log, generatingChoice) + extraSystem);
         msgs.put(sys);
 
         int end = generatingChoice ? ReplyChoices.player(log) + 1 : log.size();
@@ -1730,7 +1739,6 @@ public class MainActivity extends Activity {
         sb.append("2. 只输出你这一句的内容本身，不要再加「").append(r.name).append("：」前缀（系统会自动加上）。\n");
         sb.append("3. 如果用户点名找了其他人，你可以不接话，或只说一句插话。\n");
         sb.append("4. 口语化、简短自然，像群里真人聊天。\n");
-        sb.append("5. 让这句话贴着此刻的具体处境走：刚才发生了什么、手里在做什么。\n");
         sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1)));
 
         JSONArray msgs = buildMessages(sb.toString());
@@ -1798,7 +1806,6 @@ public class MainActivity extends Activity {
             if (role.muted) sb.append("角色「").append(role.name).append("」暂不发言。\n");
         }
         sb.append("8. 每个人说话的句式和节奏都不一样，别让几个人听起来像同一个人。\n");
-        sb.append("9. 让发言贴着此刻的具体处境走：刚才发生了什么、谁手里在做什么。\n");
         sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
 
         JSONArray msgs = buildMessages(sb.toString());
@@ -1956,6 +1963,7 @@ public class MainActivity extends Activity {
                 "\u5bfc\u51fa\u65e5\u8bb0\uff08txt\uff09",
                 "\u53d1\u8a00\u6a21\u5f0f\uff1a" + (roundRobin ? "\u9010\u8f6e" : "\u53f0\u524d") + "\uff08\u70b9\u6b64\u5207\u6362\uff09",
                 "预览发送给模型的记忆",
+                "长期记忆库", "剧情时间线", "日记日历", "日记文风",
                 "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0"
         };
         newDialog()
@@ -1967,6 +1975,10 @@ public class MainActivity extends Activity {
                     else if (which == 3) exportDiaries();
                     else if (which == 4) showModeMenu();
                     else if (which == 5) showMemoryPreview();
+                    else if (which == 6 || which == 7)
+                        new StoryDialogs(new StoryBook(prefs, archName()), this::newDialog, log).open(which == 7);
+                    else if (which == 8) diaryCalendar();
+                    else if (which == 9) chooseStyle();
                     else confirmClearDiaries();
                 })
                 .setNegativeButton("\u5173\u95ed", null)
@@ -1997,12 +2009,20 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private void viewDiaries() {
+    private void viewDiaries() { viewDiaries(null); }
+
+    private void viewDiaries(String date) {
         String id = archName();
         List<Diary> latest = readDiaries(id);
         if (latest.isEmpty()) { toast("还没有日记"); return; }
         final List<Diary> rev = new ArrayList<>();
-        for (int i = latest.size() - 1; i >= 0; i--) rev.add(latest.get(i));
+        List<Integer> indices = new ArrayList<>();
+        for (int i = latest.size() - 1; i >= 0; i--) {
+            if (date != null && !date.equals(latest.get(i).date)) continue;
+            rev.add(latest.get(i));
+            indices.add(i);
+        }
+        if (rev.isEmpty()) { toast("这一天没有日记"); return; }
 
         // 之前直接用 AlertDialog.setItems()：条目一多、每项又换 2~3 行，
         // 对话框整体高过屏幕被裁切，顶部标题和大半条目点不到、也滚不动。
@@ -2024,7 +2044,7 @@ public class MainActivity extends Activity {
             row.setPadding(dp(18), 0, dp(18), 0);
             row.setClickable(true);
             if (hasRipple && ripple.resourceId != 0) row.setBackgroundResource(ripple.resourceId);
-            row.setOnClickListener(v -> showDiaryDetail(id, latest.size() - 1 - which, rev.get(which)));
+            row.setOnClickListener(v -> showDiaryDetail(id, indices.get(which), rev.get(which)));
             col.addView(row, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
             if (i < rev.size() - 1) {
@@ -2044,7 +2064,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, wantH));
 
         newDialog()
-                .setTitle("日记（" + rev.size() + " 篇）")
+                .setTitle((date == null ? "日记" : date) + "（" + rev.size() + " 篇）")
                 .setView(sv)
                 .setNegativeButton("关闭", null)
                 .show();
@@ -2072,20 +2092,133 @@ public class MainActivity extends Activity {
 
     /** 单篇日记详情。删除按内容匹配定位，不用打开列表时的下标（删过一篇后下标会错位）。 */
     private void showDiaryDetail(String id, int index, Diary entry) {
-        String[] options = {"按最近顺序", "固定到记忆", "排除出记忆"};
+        String[] options = {"按最近顺序", "固定到记忆", "排除出记忆", "查看原始对话", "重新生成并预览", "合并同日同作者日记"};
         newDialog().setTitle(entry.role.isEmpty() ? "日记" : entry.role + "的日记")
                 .setMessage(DiaryText.detail(entry.date, entry.time, entry.mood, entry.content))
                 .setPositiveButton("关闭", null)
-                .setNeutralButton("记忆设置", (dialog, which) -> newDialog()
-                        .setTitle("这篇日记如何进入记忆")
-                        .setSingleChoiceItems(options, entry.memoryMode, (choice, mode) -> {
-                            updateDiary(id, index, entry, mode);
-                            choice.dismiss();
+                .setNeutralButton("更多操作", (dialog, which) -> newDialog()
+                        .setTitle("日记操作")
+                        .setItems(options, (choice, mode) -> {
+                            if (mode < 3) updateDiary(id, index, entry, mode);
+                            else if (mode == 5) mergeDay(id, index, entry);
+                            else diarySource(id, index, entry, mode == 4);
                         })
                         .setNegativeButton("取消", null)
                         .show())
                 .setNegativeButton("删除", (dialog, which) -> updateDiary(id, index, entry, -1))
                 .show();
+    }
+
+    private void diaryCalendar() {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        new android.app.DatePickerDialog(this, (v, y, m, d) ->
+                viewDiaries(String.format(java.util.Locale.US, "%04d-%02d-%02d", y, m + 1, d)),
+                now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH),
+                now.get(java.util.Calendar.DAY_OF_MONTH)).show();
+    }
+
+    private JSONObject styles(String id) {
+        try { return new JSONObject(prefs.getString("diaryStyles_" + id, "{}")); }
+        catch (org.json.JSONException ignored) { return new JSONObject(); }
+    }
+
+    private void chooseStyle() {
+        if (cast.isEmpty()) { toast("请先添加角色"); return; }
+        String[] names = new String[cast.size()];
+        for (int i = 0; i < names.length; i++) names[i] = cast.get(i).name;
+        newDialog().setTitle("选择日记作者").setItems(names, (d, i) -> setStyle(names[i])).show();
+    }
+
+    private void setStyle(String key) {
+        String id = archName();
+        JSONObject styles = styles(id);
+        newDialog().setTitle("日记文风").setSingleChoiceItems(DiaryPrompt.STYLES, styles.optInt(key), (d, i) -> {
+            try {
+                styles.put(key, i);
+                prefs.edit().putString("diaryStyles_" + id, styles.toString()).apply();
+            } catch (org.json.JSONException ignored) { toast("无法保存文风"); }
+            d.dismiss();
+        }).show();
+    }
+
+    private void mergeDay(String id, int index, Diary entry) {
+        if (entry.date.isEmpty()) { toast("这篇日记没有日期"); return; }
+        newDialog().setTitle("合并 " + entry.date + " 的日记？")
+                .setMessage("仅合并同作者且记忆设置相同的日记，保留首篇时间。若有旧日记缺少原文，合并后将无法重新生成。合并后无法拆分。")
+                .setNegativeButton("取消", null).setPositiveButton("合并", (dialog, which) -> {
+                    List<Diary> latest = readDiaries(id);
+                    if (index >= latest.size() || !sameDiary(entry, latest.get(index))) {
+                        toast("日记已变化，请重新打开"); return;
+                    }
+                    Diary first = null;
+                    int count = 0;
+                    Iterator<Diary> it = latest.iterator();
+                    while (it.hasNext()) {
+                        Diary item = it.next();
+                        if (!entry.role.equals(item.role) || !entry.date.equals(item.date) || entry.memoryMode != item.memoryMode) continue;
+                        count++;
+                        if (first == null) { first = item; continue; }
+                        first.content += "\n\n" + item.content;
+                        if (!item.mood.isEmpty()) first.mood += (first.mood.isEmpty() ? "" : "、") + item.mood;
+                        if (first.sources == null || item.sources == null) first.sources = null;
+                        else for (int i = 0; i < item.sources.length(); i++) first.sources.put(item.sources.opt(i));
+                        it.remove();
+                    }
+                    if (count < 2) { toast("没有可合并的其他日记"); return; }
+                    writeDiaries(id, latest);
+                    toast("已合并 " + count + " 篇日记");
+                }).show();
+    }
+
+    private void diarySource(String id, int index, Diary entry, boolean rewrite) {
+        if (!id.equals(archName())) { toast("请回到原存档"); return; }
+        try {
+            JSONArray lines = DiarySource.resolve(log, entry.sources, entry.role, true);
+            if (lines.length() == 0) { toast("没有原文关联，或聊天记录已变化"); return; }
+            if (!rewrite) {
+                StringBuilder text = new StringBuilder();
+                for (int i = 0; i < lines.length(); i++) {
+                    JSONObject line = lines.getJSONObject(i);
+                    text.append(line.getString("发言者")).append("：").append(line.getString("内容")).append("\n\n");
+                }
+                newDialog().setTitle("写作时的对话").setMessage(text.toString()).setPositiveButton("关闭", null).show();
+                return;
+            }
+            if (sending || diaryRequest != null) { toast("请等生成结束"); return; }
+            if (getKey().isEmpty()) { showSettings(); return; }
+            JSONObject body = DiaryPrompt.build(getModel(), entry.role, myName(activeArch), lines, styles(id).optInt(entry.role));
+            ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
+            diaryRequest = request;
+            diaryTarget = id;
+            toast("正在重新生成日记…");
+            new Thread(() -> {
+                try {
+                    DiaryReply reply = DiaryReply.parse(request.execute(body, null));
+                    ui.post(() -> previewRewrite(request, id, index, entry, reply));
+                } catch (Exception error) {
+                    ui.post(() -> previewRewrite(request, id, index, entry, null));
+                }
+            }).start();
+        } catch (Exception e) { toast("无法读取原始对话"); }
+    }
+
+    private void previewRewrite(ChatApi.Request request, String id, int index, Diary entry, DiaryReply reply) {
+        if (request != diaryRequest) return;
+        diaryRequest = null;
+        diaryTarget = null;
+        if (isFinishing() || isDestroyed() || !id.equals(archName())) return;
+        if (reply == null) { toast("重新生成失败，已保留原日记"); return; }
+        newDialog().setTitle("重新生成预览").setMessage(DiaryText.detail(entry.date, entry.time, reply.mood, reply.content))
+                .setNegativeButton("保留原文", null).setPositiveButton("替换", (d, w) -> {
+                    List<Diary> latest = readDiaries(id);
+                    if (index >= latest.size() || !sameDiary(entry, latest.get(index))) {
+                        toast("日记已变化，请重新打开"); return;
+                    }
+                    latest.get(index).content = reply.content;
+                    latest.get(index).mood = reply.mood;
+                    writeDiaries(id, latest);
+                    toast("已替换日记");
+                }).show();
     }
 
     private void updateDiary(String id, int index, Diary entry, int mode) {
@@ -2262,6 +2395,12 @@ public class MainActivity extends Activity {
         if (changed) {
             writeDiaries(aid, all);
 
+        }
+        JSONObject styles = styles(aid);
+        if (styles.has(oldName)) {
+            try { styles.put(newName, styles.remove(oldName)); }
+            catch (org.json.JSONException ignored) { }
+            prefs.edit().putString("diaryStyles_" + aid, styles.toString()).apply();
         }
         String fromKey = "diaryAnchor_" + aid + "_" + oldName;
         if (prefs.contains(fromKey)) {
@@ -2964,13 +3103,14 @@ public class MainActivity extends Activity {
     }
 
     private void confirmClearLog() {
-        newDialog().setTitle("清空本存档的聊天记录？")
+        newDialog().setTitle("清空聊天和时间线，保留长期记忆和日记？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
                     String aid = archName();
                     cancelDiary(aid);
                     SharedPreferences.Editor edit = prefs.edit();
+                    edit.remove("timeline_" + aid);
                     removeDiaryAnchors(aid, edit);
                     JSONArray members = new JSONArray();
                     for (Role role : cast) {

@@ -10,7 +10,7 @@ import org.json.JSONTokener;
 public final class ArchiveBackup {
     private static final String FORMAT = "cos-archive";
     private static final int VERSION = 1;
-    private static final String[] TEXT_FIELDS = {"world", "scene", "me_name", "me_persona"};
+    private static final String[] TEXT_FIELDS = {"world", "scene", "me_name", "me_persona", "memories", "timeline", "diaryStyles"};
 
     private ArchiveBackup() {}
 
@@ -50,6 +50,13 @@ public final class ArchiveBackup {
             throw new JSONException("请使用备份所属的应用导入");
         validateEntries(file.getJSONArray("messages"), "聊天记录");
         validateEntries(file.getJSONArray("diaries"), "日记");
+        for (String key : new String[]{"memories", "timeline", "diaryStyles"}) {
+            if (!file.has(key)) continue;
+            String raw = file.getString(key);
+            if (raw.isEmpty()) continue;
+            if ("diaryStyles".equals(key)) new JSONObject(raw);
+            else validateEntries(new JSONArray(raw), key);
+        }
         if ("coss".equals(app)) validateEntries(file.getJSONArray("roles"), "群成员");
         return file;
     }

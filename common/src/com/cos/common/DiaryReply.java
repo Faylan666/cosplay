@@ -8,6 +8,7 @@ public final class DiaryReply {
     private static final Pattern MOOD = Pattern.compile("<心情[:：]([^<>]*)>\\s*$");
     public final String content;
     public final String mood;
+    public org.json.JSONArray sources;
 
     private DiaryReply(String content, String mood) {
         this.content = content;
