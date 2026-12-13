@@ -19,7 +19,7 @@ public final class ChatControls {
     public interface Dialogs { AlertDialog.Builder create(); }
     public interface Edit { void save(String text); }
 
-    public static void bind(View row, Dialogs dialogs, String content, Edit edit) {
+    public static void bind(View row, Dialogs dialogs, String content, Runnable branch, Edit edit) {
         while (row instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) row;
             row = group.getChildAt(group.getChildCount() - 1);
@@ -27,7 +27,8 @@ public final class ChatControls {
         row.setOnLongClickListener(v -> {
             AlertDialog.Builder menu = dialogs.create();
             Context ctx = menu.getContext();
-            menu.setItems(new String[]{"编辑消息", "复制全文", "选择文字"}, (dialog, which) -> {
+            menu.setItems(new String[]{"编辑消息", "复制全文", "选择文字", "从这里创建分支"}, (dialog, which) -> {
+                if (which == 3) { branch.run(); return; }
                 if (which == 1) {
                     ClipboardManager cb = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
                     cb.setPrimaryClip(ClipData.newPlainText("聊天消息", content));

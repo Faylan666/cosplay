@@ -32,7 +32,7 @@ public final class ArchiveBackup {
             }
             file.put("roles", roles).put("anchors", anchors);
         } else {
-            file.put("persona", ChatApi.string(archive, "persona"))
+            file.put("label", ChatApi.string(archive, "label")).put("persona", ChatApi.string(archive, "persona"))
                     .put("firstMes", ChatApi.string(archive, "firstMes"))
                     .put("anchor", prefs.getInt("diaryAnchor_" + id, 0))
                     .put("rounds", prefs.getInt("sinceDiary_" + id, 0));

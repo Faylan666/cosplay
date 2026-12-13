@@ -28,8 +28,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.cos.common.ArchiveBackup;
+import com.cos.common.ArchiveSearch;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.PlotBranch;
+import com.cos.common.PromptBudget;
+import com.cos.common.SceneAccess;
 import com.cos.common.StoryBook;
 import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
@@ -210,7 +214,8 @@ public class MainActivity extends Activity {
         int color;
         /** 未读入回忆前该角色积累的对话条数，用于判断要不要写日记。 */
         int sinceDiary = 0;
-        boolean muted;
+        boolean muted, away;
+        String uid = java.util.UUID.randomUUID().toString();
         JSONObject relation = new JSONObject();
 
         JSONObject toJson() {
@@ -220,6 +225,8 @@ public class MainActivity extends Activity {
                 o.put("persona", persona);
                 o.put("color", color);
                 o.put("sinceDiary", sinceDiary);
+                o.put("uid", uid);
+                if (away) o.put("away", true);
                 if (muted) o.put("muted", true);
                 if (relation.length() > 0) o.put("relation", relation);
                 return o;
@@ -233,6 +240,8 @@ public class MainActivity extends Activity {
             r.color = o.optInt("color", ROLE_DEFAULT_COLOR);
             r.sinceDiary = o.optInt("sinceDiary", 0);
             r.muted = o.optBoolean("muted");
+            r.away = o.optBoolean("away");
+            if (!ChatApi.string(o, "uid").isEmpty()) r.uid = o.optString("uid");
             if (o.optJSONObject("relation") != null) r.relation = o.optJSONObject("relation");
             return r;
         }
@@ -245,6 +254,7 @@ public class MainActivity extends Activity {
 
         @Override public int memoryMode() { return memoryMode; }
 
+        String ownerId = "";
         String role = "";       // 谁写的
         String date = "";       // yyyy-MM-dd
         String time = "";       // HH:mm:ss
@@ -255,6 +265,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject o = new JSONObject();
                 o.put("role", role);
+                if (!ownerId.isEmpty()) o.put("ownerId", ownerId);
                 o.put("date", date);
                 o.put("time", time);
                 o.put("content", content);
@@ -268,6 +279,7 @@ public class MainActivity extends Activity {
         static Diary from(JSONObject o) {
             Diary d = new Diary();
             d.role = o.optString("role", "");
+            d.ownerId = ChatApi.string(o, "ownerId");
             d.date = o.optString("date", "");
             d.time = o.optString("time", "");
             d.content = o.optString("content", "");
@@ -458,18 +470,24 @@ public class MainActivity extends Activity {
 
     private void showArchiveMenu() {
         final int n = archives.length();
-        final String[] items = new String[n + 2];
+        final String[] items = new String[n + 3];
         for (int i = 0; i < n; i++) {
             items[i] = (i == activeArch ? "\u25cf " : "\u25cb ") + archTitle(i)
                      + "\uff08" + archCount(i) + " \u6761\uff09";
         }
         items[n] = "\uff0b \u65b0\u5efa\u5b58\u6863";
         items[n + 1] = "备份 / 恢复存档";
+        items[n + 2] = "复制当前存档";
         newDialog()
+                .setNeutralButton("查找存档", (d,w) -> ArchiveSearch.show(this::newDialog,
+                        java.util.Arrays.asList(items).subList(0, n), i -> {
+                            if (i == activeArch) archiveActions(i); else switchArchive(i);
+                        }))
                 .setTitle("\u5b58\u6863")
                 .setItems(items, (d, which) -> {
                     if (which == n) addArchive("\u5b58\u6863 " + (archives.length() + 1));
                     else if (which == n + 1) showArchiveBackup();
+                    else if (which == n + 2) branch(null);
                     else if (which == activeArch) archiveActions(which);
                     else switchArchive(which);
                 })
@@ -598,12 +616,13 @@ public class MainActivity extends Activity {
      * 强调对方不要替「我」说话。
      */
     private String buildMeBlock() { return buildMeBlock(activeArch); }
-    private String buildMeBlock(int idx) {
+    private String buildMeBlock(int idx) { return buildMeBlock(idx, myPersona(idx)); }
+    private String buildMeBlock(int idx, String identity) {
         if (!hasMe(idx)) return "";
         StringBuilder sb = new StringBuilder();
         sb.append("\u3010\u73a9\u5bb6\uff08\u804a\u5929\u5bf9\u9762\u7684\u4eba\uff09\u3011\n");
         if (!TextUtils.isEmpty(myName(idx))) sb.append("\u540d\u5b57\uff1a").append(myName(idx)).append("\n");
-        if (!TextUtils.isEmpty(myPersona(idx))) sb.append(myPersona(idx)).append("\n");
+        if (!TextUtils.isEmpty(identity)) sb.append(identity).append("\n");
         sb.append("\u4ee5\u4e0a\u662f\u73a9\u5bb6\u7684\u8eab\u4efd\uff0c\u4ec5\u4f9b\u4f60\u7406\u89e3\u5bf9\u65b9\u662f\u8c01\u3002\n");
         sb.append("\u4f60\u4e0d\u662f\u4ed6/\u5979\uff0c\u4e0d\u8981\u66ff\u4ed6/\u5979\u8bf4\u8bdd\u3001\u4e0d\u8981\u4ee3\u4ed6/\u5979\u884c\u52a8\u3001\u4e0d\u8981\u4ee3\u5199\u4ed6/\u5979\u7684\u53f0\u8bcd\u3002\n\n");
         return sb.toString();
@@ -671,6 +690,8 @@ public class MainActivity extends Activity {
         queuedSpeaker = null;
         cast.clear();
         cast.addAll(readCast(archName()));
+        // Persist generated IDs for old members before any audience is recorded.
+        if (!cast.isEmpty()) saveCast();
     }
 
     private List<Role> readCast(String aid) {
@@ -722,7 +743,7 @@ public class MainActivity extends Activity {
     private List<Diary> recentDiaries(String role, int n, int archive) {
         List<Diary> entries = new ArrayList<>();
         for (Diary d : readDiaries(archId(archive))) {
-            if (role.equals(d.role)) entries.add(d);
+            if (role.equals(d.role) && (d.ownerId.isEmpty() || roleById(d.ownerId) != null)) entries.add(d);
         }
         return DiaryMemory.select(entries, n);
     }
@@ -735,12 +756,13 @@ public class MainActivity extends Activity {
                 .setItems(names, (dialog, which) -> {
                     List<Diary> selected = recentDiaries(names[which], prefs.getInt("memoryCount", 5), activeArch);
                     StringBuilder preview = new StringBuilder(new StoryBook(prefs, archName()).context(log, false));
+                    preview.append("以下为个人私聊可用日记。群内逐轮只引用来源对在场成员都可见的日记，台前模式不发送个人日记。\n");
                     for (Diary d : selected) {
                         preview.append(diaryLabel(d)).append('\n')
-                                .append(DiaryMemory.excerpt(d.content, roundRobin ? 600 : 400)).append("\n\n");
+                                .append(DiaryMemory.excerpt(d.content, 600)).append("\n\n");
                     }
                     newDialog().setTitle("「" + names[which] + "」的记忆预览")
-                            .setMessage(preview.length() == 0 ? "当前设置下没有会发送的日记" : preview.toString().trim())
+                            .setMessage(preview.toString().trim())
                             .setPositiveButton("关闭", null)
                             .show();
                 })
@@ -753,6 +775,16 @@ public class MainActivity extends Activity {
     private String buildMemoryBlock(Role r, int archive) {
         int n = prefs.getInt("memoryCount", 5);
         List<Diary> ds = recentDiaries(r.name, n, archive);
+        if (privateTarget().isEmpty()) {
+            List<JSONObject> publicLog = SceneAccess.view(log, presentIds(), "", true);
+            List<Diary> safe = new ArrayList<>();
+            for (Diary diary : ds) {
+                try {
+                    if (DiarySource.resolve(publicLog, diary.sources, r.name, true).length() > 0) safe.add(diary);
+                } catch (Exception ignored) { }
+            }
+            ds = safe;
+        }
         if (ds.isEmpty()) return "";
 
         StringBuilder sb = new StringBuilder();
@@ -791,12 +823,16 @@ public class MainActivity extends Activity {
         edit.putString("diary_" + aid, arr.toString()).apply();
     }
 
-    private void append(String who, String name, String content) {
+    private void append(String who, String name, String content, Role direct) {
         try {
             JSONObject o = new JSONObject();
             o.put("who", who);        // user / assistant / narrator
             o.put("name", name);
             o.put("content", content);
+            JSONArray audience = new JSONArray();
+            for (Role r : cast) if (direct == null ? !r.away : r == direct) audience.put(r.uid);
+            SceneAccess.stamp(o, audience, direct == null ? "" : direct.uid);
+            if (direct != null) o.put("privateName", direct.name);
             log.add(o);
             saveLog();
         } catch (Exception ignored) { }
@@ -956,12 +992,13 @@ public class MainActivity extends Activity {
             return;
         }
         StringBuilder sb = new StringBuilder();
-        sb.append(roundRobin ? "逐轮" : "台前").append(" · 在场：");
+        sb.append(roundRobin ? "逐轮" : "台前").append(" · 成员：");
         for (int i = 0; i < cast.size(); i++) {
             if (i > 0) sb.append("、");
             Role role = cast.get(i);
             sb.append(role.name);
-            if (role.muted) sb.append("（静音）");
+            if (role.away) sb.append("（离场）");
+            else if (role.muted) sb.append("（静音）");
         }
         if (queuedSpeaker != null && cast.contains(queuedSpeaker)) {
             sb.append(" · 下一位：").append(queuedSpeaker.name);
@@ -1027,7 +1064,7 @@ public class MainActivity extends Activity {
             return;
         }
         for (JSONObject o : log) {
-            bubble(messageWho(o), o.optString("name", ""),
+            bubble(messageWho(o), SceneAccess.label(o),
                     o.optString("content", ""), false);
             bindMessage(o);
         }
@@ -1054,7 +1091,7 @@ public class MainActivity extends Activity {
         wrap.setPadding(0, dp(4), 0, dp(4));
 
         boolean mine = "user".equals(who);
-        if (!mine && !TextUtils.isEmpty(name)) {
+        if (!TextUtils.isEmpty(name) && (!mine || name.startsWith("私聊 · "))) {
             TextView nm = new TextView(this);
             nm.setText(name);
             nm.setTextSize(12);
@@ -1162,7 +1199,7 @@ public class MainActivity extends Activity {
 
     private void bindMessage(JSONObject message) {
         View row = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
-        ChatControls.bind(row, this::newDialog, message.optString("content"), value -> {
+        ChatControls.bind(row, this::newDialog, message.optString("content"), () -> branch(message), value -> {
             if (sending || archName().equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
             if (!log.contains(message)) { toast("消息已变化"); return; }
             try {
@@ -1212,6 +1249,16 @@ public class MainActivity extends Activity {
     }
 
     private void commitTurn(List<JSONObject> turn) {
+        JSONObject source = log.get(ReplyChoices.player(log));
+        JSONArray audience = new JSONArray();
+        String direct = ChatApi.string(source, "privateTo");
+        for (Role member : cast) if (!member.away && (direct.isEmpty() || member.uid.equals(direct))
+                && SceneAccess.visible(source, java.util.Collections.singleton(member.uid), direct)) audience.put(member.uid);
+        for (JSONObject line : turn) {
+            SceneAccess.stamp(line, audience, direct);
+            if (source.has("privateName")) try { line.put("privateName", source.optString("privateName")); }
+            catch (org.json.JSONException ignored) { }
+        }
         if (generatingChoice) {
             int p = ReplyChoices.player(log);
             if (p < 0 || !ReplyChoices.choose(log, ReplyChoices.count(log.get(p)), turn)) {
@@ -1225,7 +1272,7 @@ public class MainActivity extends Activity {
         log.addAll(turn);
         saveLog();
         for (JSONObject line : turn) {
-            bubble(line.optString("who"), line.optString("name"), line.optString("content"), true);
+            bubble(line.optString("who"), SceneAccess.label(line), line.optString("content"), true);
             bindMessage(line);
         }
         showChoices();
@@ -1235,12 +1282,27 @@ public class MainActivity extends Activity {
         sendReply(retry, false);
     }
 
+    private void privateMessage(Role role) {
+        if (sending || role.away || role.muted) { toast("请在回复结束后选择在场且未静音的成员"); return; }
+        if (getKey().isEmpty()) { showSettings(); return; }
+        EditText field = new EditText(this);
+        field.setHint("仅本轮私聊，下一条仍在群里发送");
+        newDialog().setTitle("私聊 · " + role.name)
+                .setMessage("私聊保存在当前存档，只有该成员的私聊和个人日记能引用。模型服务仍会收到内容。")
+                .setView(field).setNegativeButton("取消", null)
+                .setPositiveButton("私聊发送", (d, w) -> sendReply(false, false, role, field.getText().toString().trim())).show();
+    }
+
     private void sendReply(boolean retry, boolean alternate) {
+        sendReply(retry, alternate, null, null);
+    }
+
+    private void sendReply(boolean retry, boolean alternate, Role direct, String privateText) {
         if (sending) { toast("还在回复中…"); return; }
         int player = ReplyChoices.player(log);
         if (alternate && (player < 0 || ReplyChoices.count(log.get(player)) >= ReplyChoices.LIMIT)) return;
         String text = alternate ? log.get(player).optString("content")
-                : retry ? ChatApi.lastUserMessage(log) : input.getText().toString().trim();
+                : retry ? ChatApi.lastUserMessage(log) : direct == null ? input.getText().toString().trim() : privateText;
         if (text.isEmpty()) {
             if (retry) toast("没有可以重试的用户消息");
             return;
@@ -1248,13 +1310,22 @@ public class MainActivity extends Activity {
         if (getKey().isEmpty()) { showSettings(); return; }
         if (cast.isEmpty()) { toast("先添加角色"); showCastMenu(); return; }
 
+        if (retry && player >= 0 && log.get(player).has("privateTo")) {
+            direct = roleById(ChatApi.string(log.get(player), "privateTo"));
+            if (direct == null) { toast("原私聊成员已移除"); return; }
+        }
         List<Role> turnCast = new ArrayList<>();
-        for (Role role : cast) if (!role.muted) turnCast.add(role);
-        if (turnCast.isEmpty()) { toast("所有成员都已静音"); return; }
+        for (Role role : cast) {
+            if (role.muted || role.away || (direct != null && role != direct)) continue;
+            if (retry && player >= 0 && !SceneAccess.visible(log.get(player), java.util.Collections.singleton(role.uid),
+                    direct == null ? "" : direct.uid)) continue;
+            turnCast.add(role);
+        }
+        if (turnCast.isEmpty()) { toast("没有可参与这一轮的在场成员"); return; }
 
-        Role requestedSpeaker = turnCast.contains(queuedSpeaker) ? queuedSpeaker : null;
-        Role speaker = requestedSpeaker == null ? findMention(text, cast) : requestedSpeaker;
-        if (alternate) {
+        Role requestedSpeaker = direct == null && turnCast.contains(queuedSpeaker) ? queuedSpeaker : null;
+        Role speaker = direct != null ? direct : requestedSpeaker == null ? findMention(text, cast) : requestedSpeaker;
+        if (alternate && direct == null) {
             JSONObject source = log.get(player);
             String original = source.optString("replySpeaker", "");
             if (!source.has("replySpeaker") && roundRobin && log.size() == player + 2) {
@@ -1266,6 +1337,9 @@ public class MainActivity extends Activity {
                 if (speaker == null) { toast("原发言成员已移除或静音"); return; }
             }
         }
+        if (speaker != null && !speaker.muted && !turnCast.contains(speaker)) {
+            toast("该成员未参与这一轮或已经离场"); return;
+        }
         if (speaker != null && speaker.muted) {
             toast("「" + speaker.name + "」已静音，请先取消静音或改点其他成员");
             return;
@@ -1273,6 +1347,8 @@ public class MainActivity extends Activity {
         int nextCursor = roundCursor;
         if (!alternate && speaker == null && roundRobin) {
             int index = nextRoundRobinIndex();
+            for (int n = 0; n < cast.size() && !turnCast.contains(cast.get(index)); n++)
+                index = (index + 1) % cast.size();
             speaker = cast.get(index);
             nextCursor = (index + 1) % cast.size();
         }
@@ -1288,11 +1364,13 @@ public class MainActivity extends Activity {
         } else {
             // Sending the next message confirms the currently visible variant.
             if (player >= 0) ReplyChoices.discard(log.get(player));
-            input.setText("");
+            if (direct == null) {
+                input.setText("");
+                ChatDraft.save(prefs, aid, "");
+            }
             if (log.isEmpty()) msgContainer.removeAllViews();
-            append("user", "", text);
-            ChatDraft.save(prefs, aid, "");
-            bubble("user", "", text, false);
+            append("user", "", text, direct);
+            bubble("user", SceneAccess.label(log.get(log.size() - 1)), text, false);
             bindMessage(log.get(log.size() - 1));
         }
         if (choiceRow != null) msgContainer.removeView(choiceRow);
@@ -1335,7 +1413,7 @@ public class MainActivity extends Activity {
     private int nextRoundRobinIndex() {
         for (int offset = 0; offset < cast.size(); offset++) {
             int index = (roundCursor + offset) % cast.size();
-            if (!cast.get(index).muted) return index;
+            if (!cast.get(index).muted && !cast.get(index).away) return index;
         }
         throw new IllegalStateException("没有可发言的成员");
     }
@@ -1389,7 +1467,7 @@ public class MainActivity extends Activity {
                     if (posted) turn.add(ReplyChoices.line("assistant", fallbackSpeaker, answer));
                     for (String[] line : lines) {
                         if ("__narrator__".equals(line[0])) turn.add(ReplyChoices.line("narrator", "", line[1]));
-                        else if (isMuted(line[0])) continue;
+                        else if (isMuted(line[0]) || outsideAudience(line[0])) continue;
                         else turn.add(ReplyChoices.line("assistant", line[0], line[1]));
                         posted = true;
                     }
@@ -1450,7 +1528,8 @@ public class MainActivity extends Activity {
         int every = prefs.getInt("diaryEvery", 6);
         List<Role> due = new ArrayList<>();
         for (Role role : cast) {
-            if (role.muted) continue;
+            JSONObject source = log.get(ReplyChoices.player(log));
+            if (role.muted || role.away || !SceneAccess.visible(source, java.util.Collections.singleton(role.uid), role.uid)) continue;
             role.sinceDiary++;
             if (role.sinceDiary >= every) due.add(role);
         }
@@ -1467,7 +1546,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject body = buildDiaryBody(role, activeArch, total);
                 if (body != null) {
-                    jobs.add(new DiaryJob(role.name, body, DiarySource.capture(log, diaryStart(aid, role.name, total), total)));
+                    jobs.add(new DiaryJob(role.name, body, DiarySource.capture(personalLog(role), diaryStart(aid, role.name, total), total)));
                 } else if (interval > 0) {
                     role.sinceDiary = 0;
                 }
@@ -1514,6 +1593,8 @@ public class MainActivity extends Activity {
         }
         Diary diary = new Diary();
         diary.role = name;
+        List<Role> authors = visible ? cast : readCast(aid);
+        for (Role member : authors) if (name.equals(member.name)) diary.ownerId = member.uid;
         diary.date = timestamp.date;
         diary.time = timestamp.time;
         diary.content = reply.content;
@@ -1530,7 +1611,7 @@ public class MainActivity extends Activity {
         if (!duplicate) saved.add(diary);
         SharedPreferences.Editor edit = prefs.edit().putInt("diaryAnchor_" + aid + "_" + name, total);
         if (interval > 0) {
-            List<Role> members = visible ? cast : readCast(aid);
+            List<Role> members = authors;
             JSONArray entries = new JSONArray();
             for (Role member : members) {
                 if (name.equals(member.name)) member.sinceDiary = Math.max(0, member.sinceDiary - interval);
@@ -1551,23 +1632,56 @@ public class MainActivity extends Activity {
 
     private JSONObject buildDiaryBody(Role r, int archive, int end) throws Exception {
         String id = archId(archive);
-        JSONArray transcript = DiarySource.transcript(log, diaryStart(id, r.name, end), end, r.name, true);
+        JSONArray transcript = DiarySource.transcript(personalLog(r), diaryStart(id, r.name, end), end, r.name, true);
         return DiaryPrompt.build(getModel(), r.name, myName(archive), transcript, styles(id).optInt(r.name));
     }
 
     /** 构造共享的对话历史（转成 OpenAI messages）。 */
+    private List<String> presentIds() {
+        List<String> ids = new ArrayList<>();
+        for (Role r : cast) if (!r.away) ids.add(r.uid);
+        return ids;
+    }
+
+    private Role roleById(String id) {
+        for (Role r : cast) if (r.uid.equals(id)) return r;
+        return null;
+    }
+
+    private List<JSONObject> personalLog(Role role) {
+        return SceneAccess.view(log, java.util.Collections.singleton(role.uid), role.uid, true);
+    }
+
+    private String privateTarget() {
+        int player = ReplyChoices.player(log);
+        return player < 0 ? "" : ChatApi.string(log.get(player), "privateTo");
+    }
+
+    private List<String> chatViewers() {
+        String direct = privateTarget();
+        List<String> viewers = new ArrayList<>();
+        if (!direct.isEmpty()) viewers.add(direct);
+        else {
+            int player = ReplyChoices.player(log);
+            for (Role r : cast) if (!r.away && (player < 0 || SceneAccess.visible(log.get(player),
+                    java.util.Collections.singleton(r.uid), ""))) viewers.add(r.uid);
+        }
+        return viewers;
+    }
+
     private JSONArray buildMessages(String extraSystem) throws Exception {
+        List<JSONObject> visible = SceneAccess.view(log, chatViewers(), privateTarget(), false);
         JSONArray msgs = new JSONArray();
 
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
-        int end = generatingChoice ? ReplyChoices.player(log) + 1 : log.size();
-        sys.put("content", new StoryBook(prefs, archName()).context(log, generatingChoice)
-                + ReplyStyle.guidance(log, end, true) + extraSystem);
+        int end = generatingChoice ? ReplyChoices.player(visible) + 1 : visible.size();
+        sys.put("content", new StoryBook(prefs, archName()).context(visible, generatingChoice)
+                + ReplyStyle.guidance(visible, end, true) + extraSystem);
         msgs.put(sys);
         ReplyStyle style = new ReplyStyle();
         for (int i = Math.max(0, end - HIST_WINDOW); i < end; i++) {
-            JSONObject o = log.get(i);
+            JSONObject o = visible.get(i);
             String who = messageWho(o);
             if ("narrator".equals(who)) continue;
             String nm = o.optString("name", "");
@@ -1727,7 +1841,18 @@ public class MainActivity extends Activity {
     }
 
     /** 逐轮模式：叫某一个人说话。 */
+    private String[] settingsFor(List<Role> speakers) {
+        String[] fields = new String[3 + speakers.size()];
+        fields[0] = getWorld(activeArch);
+        fields[1] = getScene(activeArch);
+        fields[2] = myPersona(activeArch);
+        for (int i = 0; i < speakers.size(); i++) fields[i + 3] = speakers.get(i).persona;
+        return PromptBudget.fit(PromptBudget.query(log), fields);
+    }
+
     private JSONObject buildSpeakerBody(Role r, List<Role> turnCast) throws Exception {
+        if (!chatViewers().contains(r.uid))
+            throw new IllegalStateException("私聊对象与发言人不一致");
         StringBuilder sb = new StringBuilder();
         sb.append("你正在一个多人聊天的群里，现在轮到你说话。\n");
         sb.append("群里的人：");
@@ -1737,14 +1862,18 @@ public class MainActivity extends Activity {
         }
         sb.append("\n\n");
         final int archive = activeArch;
-        String world = getWorld(archive);
+        List<JSONObject> interaction = SceneAccess.relationshipView(log, chatViewers(), privateTarget());
+        String[] settings = settingsFor(java.util.Collections.singletonList(r));
+        String world = settings[0];
         if (!TextUtils.isEmpty(world)) sb.append("\u3010\u4e16\u754c\u89c2\u3011\n").append(world).append("\n\n");
-        sb.append(buildMeBlock(archive));
-        String scene = getScene(archive);
+        sb.append(buildMeBlock(archive, settings[2]));
+        String scene = settings[1];
         if (!TextUtils.isEmpty(scene)) sb.append("【场景】").append(scene).append("\n\n");
         sb.append("【你扮演的角色：").append(r.name).append("】\n");
-        sb.append(r.persona).append("\n\n");
-        sb.append(RoleState.evaluate(r.relation, log, r.name, true, generatingChoice).prompt(r.name));
+        sb.append(settings[3]).append("\n\n");
+        sb.append(RoleState.evaluate(r.relation, interaction, r.name, true, generatingChoice).prompt(r.name));
+        if (!privateTarget().isEmpty()) sb.append("本轮是玩家与你的私聊，只有你能回复。\n");
+        else sb.append("只根据在场成员共同可见的记录接话，不猜测离场期间或私下发生的事。\n");
         String mem = buildMemoryBlock(r, archive);
         if (!TextUtils.isEmpty(mem)) sb.append(mem);
         sb.append("【对话记录的格式说明】\n");
@@ -1769,31 +1898,25 @@ public class MainActivity extends Activity {
 
     private JSONObject buildStageBody(List<Role> turnCast) throws Exception {
         StringBuilder sb = new StringBuilder();
+        if (!privateTarget().isEmpty()) throw new IllegalStateException("私聊消息不能用于台前模式");
+        List<String> eligible = chatViewers();
+        for (Role member : turnCast) if (!eligible.contains(member.uid)) throw new IllegalStateException("成员未参加本轮对话");
         sb.append("这是一个多人聊天群，你是群聊的旁白调度者。\n");
-        sb.append("角色的日记供回顾。当前情节以最新聊天记录为准，日记里的计划不能当成已经发生。\n");
+        sb.append("只根据在场成员共同可见的记录接话，不猜测离场期间或私下发生的事。\n");
         sb.append("群里的角色：\n");
         final int archive = activeArch;
+        List<JSONObject> interaction = SceneAccess.relationshipView(log, chatViewers(), "");
+        String[] settings = settingsFor(turnCast);
+        int field = 3;
         for (Role r : turnCast) {
-            sb.append("\n【").append(r.name).append("】\n").append(r.persona).append("\n");
-            sb.append(RoleState.evaluate(r.relation, log, r.name, true, generatingChoice).prompt(r.name));
-            // 每个角色只记得自己的日记，别人不知道他写了什么
-            int n = prefs.getInt("memoryCount", 5);
-            List<Diary> ds = recentDiaries(r.name, n, archive);
-            if (!ds.isEmpty()) {
-                sb.append("（").append(r.name).append("记得的事：\n");
-                for (Diary d : ds) {
-                    String body = d.content.length() > 400
-                            ? d.content.substring(0, 400) + "…" : d.content;
-                    sb.append("  · ").append(d.date).append("：")
-                      .append(body.replace("\n", " ")).append("\n");
-                }
-                sb.append("）\n");
-            }
+            sb.append("\n【").append(r.name).append("】\n").append(settings[field++]).append("\n");
+            sb.append(RoleState.evaluate(r.relation, interaction, r.name, true, generatingChoice).prompt(r.name));
+            // A shared stage request never includes individual diary text.
         }
-        String world = getWorld(archive);
+        String world = settings[0];
         if (!TextUtils.isEmpty(world)) sb.append("\u3010\u4e16\u754c\u89c2\u3011\n").append(world).append("\n\n");
-        sb.append(buildMeBlock(archive));
-        String scene = getScene(archive);
+        sb.append(buildMeBlock(archive, settings[2]));
+        String scene = settings[1];
         if (!TextUtils.isEmpty(scene)) sb.append("\n【场景】\n").append(scene).append("\n");
 
         if (prefs.getBoolean("guestEnabled", true)) {
@@ -1821,7 +1944,7 @@ public class MainActivity extends Activity {
         sb.append("6. 历史记录里每句都是「发言者：内容」。\n");
         sb.append("7. 如果用户点名了某个角色，优先让他接话。\n");
         for (Role role : cast) {
-            if (role.muted) sb.append("角色「").append(role.name).append("」暂不发言。\n");
+            if (!turnCast.contains(role)) sb.append("角色「").append(role.name).append("」暂不发言。\n");
         }
         sb.append("8. 每个人说话的句式和节奏都不一样，别让几个人听起来像同一个人。\n");
         sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
@@ -2173,7 +2296,7 @@ public class MainActivity extends Activity {
                     Iterator<Diary> it = latest.iterator();
                     while (it.hasNext()) {
                         Diary item = it.next();
-                        if (!entry.role.equals(item.role) || !entry.date.equals(item.date) || entry.memoryMode != item.memoryMode) continue;
+                        if (!entry.ownerId.equals(item.ownerId) || !entry.role.equals(item.role) || !entry.date.equals(item.date) || entry.memoryMode != item.memoryMode) continue;
                         count++;
                         if (first == null) { first = item; continue; }
                         first.content += "\n\n" + item.content;
@@ -2191,7 +2314,10 @@ public class MainActivity extends Activity {
     private void diarySource(String id, int index, Diary entry, boolean rewrite) {
         if (!id.equals(archName())) { toast("请回到原存档"); return; }
         try {
-            JSONArray lines = DiarySource.resolve(log, entry.sources, entry.role, true);
+            Role author = null;
+            for (Role r : cast) if (r.name.equals(entry.role)) author = r;
+            if (author == null || (!entry.ownerId.isEmpty() && !entry.ownerId.equals(author.uid))) { toast("原日记作者已移出群聊"); return; }
+            JSONArray lines = DiarySource.resolve(personalLog(author), entry.sources, entry.role, true);
             if (lines.length() == 0) { toast("没有原文关联，或聊天记录已变化"); return; }
             if (!rewrite) {
                 StringBuilder text = new StringBuilder();
@@ -2288,7 +2414,7 @@ public class MainActivity extends Activity {
         final String[] items = new String[n + 3];
         for (int i = 0; i < n; i++) {
             Role r = cast.get(i);
-            items[i] = "● " + r.name + "（" + r.persona.length() + " 字）";
+            items[i] = (r.away ? "离场 · " : "● ") + r.name + "（" + r.persona.length() + " 字）";
         }
         items[n]     = "「我」" + (hasMe() ? "（" + myName() + "）" : "（未设置）");
         items[n + 1] = "＋ 手动添加角色";
@@ -2328,7 +2454,7 @@ public class MainActivity extends Activity {
         newDialog()
                 .setTitle(r.name)
                 .setItems(new String[]{"查看 / 编辑人设", r.muted ? "取消静音" : "静音",
-                        queuedSpeaker == r ? "取消指定下一位" : "指定为下一位发言", "关系与表达", "移出群聊"}, (d, which) -> {
+                        queuedSpeaker == r ? "取消指定下一位" : "指定为下一位发言", "关系与表达", r.away ? "回到现场" : "暂时离场", "发一条私聊", "移出群聊"}, (d, which) -> {
                     if (!cast.contains(r)) return;
                     if (which == 0) {
                         editRole(cast.indexOf(r));
@@ -2343,11 +2469,20 @@ public class MainActivity extends Activity {
                         if (wasSending) offerRetry();
                     } else if (which == 2) {
                         if (sending) { toast("当前回复结束后再指定"); return; }
-                        if (r.muted) { toast("请先取消静音"); return; }
+                        if (r.muted || r.away) { toast("请先回到现场并取消静音"); return; }
                         queuedSpeaker = queuedSpeaker == r ? null : r;
                         refreshCastBar();
                     } else if (which == 3) {
                         showRelation(r);
+                    } else if (which == 4) {
+                        if (sending) { toast("请等回复结束"); return; }
+                        r.away = !r.away;
+                        if (queuedSpeaker == r) queuedSpeaker = null;
+                        saveCast();
+                        refreshCastBar();
+                        toast(r.away ? "离场期间的消息不会进入该成员的上下文" : "已回到现场");
+                    } else if (which == 5) {
+                        privateMessage(r);
                     } else {
                         cancelChat();
                         cancelDiary(archName());
@@ -2428,7 +2563,7 @@ public class MainActivity extends Activity {
         List<Diary> all = readDiaries(aid);
         boolean changed = false;
         for (Diary d : all) {
-            if (oldName.equals(d.role)) {
+            if (oldName.equals(d.role) && (d.ownerId.isEmpty() || roleById(d.ownerId) != null)) {
                 d.role = newName;
                 changed = true;
             }
@@ -2451,8 +2586,13 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean outsideAudience(String name) {
+        for (Role role : cast) if (name.equals(role.name)) return !chatViewers().contains(role.uid);
+        return false;
+    }
+
     private boolean isMuted(String name) {
-        for (Role role : cast) if (role.muted && role.name.equals(name)) return true;
+        for (Role role : cast) if ((role.muted || role.away) && role.name.equals(name)) return true;
         return false;
     }
 
@@ -2567,10 +2707,30 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void branch(JSONObject message) {
+        if (sending || archName().equals(diaryTarget)) { toast("请等当前生成结束"); return; }
+        int end = message == null ? log.size() : log.indexOf(message) + 1;
+        if (message != null && end == 0) { toast("消息已变化"); return; }
+        String source = archName();
+        boolean full = end == log.size();
+        PlotBranch.ask(this::newDialog, archTitle(activeArch) + (full ? " · 副本" : " · 分支 " + end), full, title -> {
+            if (!source.equals(archName())) return;
+            try {
+                JSONObject backup = ArchiveBackup.capture("coss", archives.getJSONObject(activeArch), prefs, source);
+                restoreArchiveBackup(PlotBranch.fork(backup, end), title, true);
+                offerRetry();
+            } catch (Exception e) { toast("创建分支失败：" + e.getMessage()); }
+        });
+    }
+
     private void restoreArchiveBackup(JSONObject backup, String name) {
+        restoreArchiveBackup(backup, name + "（导入）", false);
+    }
+
+    private void restoreArchiveBackup(JSONObject backup, String name, boolean branch) {
         try {
             String id = newArchiveId();
-            JSONObject entry = new JSONObject().put("id", id).put("name", name + "（导入）");
+            JSONObject entry = new JSONObject().put("id", id).put("name", name);
 
             SharedPreferences.Editor edit = prefs.edit();
             ArchiveBackup.restore(backup, id, edit);
@@ -3144,7 +3304,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmClearLog() {
-        newDialog().setTitle("清空聊天、关系与表达偏好和时间线，保留长期记忆和日记？")
+        newDialog().setTitle("清空聊天和时间线，保留关系、表达偏好、长期记忆和日记？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
@@ -3156,7 +3316,7 @@ public class MainActivity extends Activity {
                     JSONArray members = new JSONArray();
                     for (Role role : cast) {
                         role.sinceDiary = 0;
-                        role.relation = new JSONObject();
+                        role.relation = RoleState.newChat(role.relation, log, role.name, true);
                         members.put(role.toJson());
                     }
                     edit.putString("cast_" + aid, members.toString())

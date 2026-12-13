@@ -61,6 +61,13 @@ public final class RoleState {
         if (length < 0 || length >= LENGTHS.length) length = 0;
     }
 
+    /** Carry the selected history forward, with the replay cursor relative to the new chat. */
+    public static JSONObject newChat(JSONObject base, List<JSONObject> log, String name, boolean group) {
+        RoleState state = evaluate(base, log, name, group, false);
+        state.turns = 0;
+        return state.snapshot();
+    }
+
     public JSONObject snapshot() {
         JSONObject o = new JSONObject();
         try {

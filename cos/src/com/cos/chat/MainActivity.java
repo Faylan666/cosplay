@@ -28,8 +28,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import com.cos.common.ArchiveBackup;
+import com.cos.common.ArchiveSearch;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.PlotBranch;
+import com.cos.common.PromptBudget;
 import com.cos.common.StoryBook;
 import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
@@ -233,6 +236,11 @@ public class MainActivity extends Activity {
         return TextUtils.isEmpty(id) ? ("slot" + i) : id;
     }
 
+    private String slotLabel(int i) {
+        JSONObject entry = slot(i);
+        return entry == null ? slotName(i) : emptyTo(entry.optString("label", ""), slotName(i));
+    }
+
     private String slotName(int i) {
         JSONObject o = slot(i);
         String n = o == null ? "" : o.optString("name", "");
@@ -379,7 +387,7 @@ public class MainActivity extends Activity {
 
     private void refreshTitle() {
         if (titleView == null) return;
-        String name = slotName(activeSlot);
+        String name = slotLabel(activeSlot);
         boolean isDefault = saveSlots.length() == 1 && TextUtils.isEmpty(name);
         titleView.setText(TextUtils.isEmpty(name) || "默认".equals(name)
                 ? "cos" : "cos · " + name);
@@ -680,7 +688,7 @@ public class MainActivity extends Activity {
 
     private void bindMessage(JSONObject message) {
         View row = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
-        ChatControls.bind(row, this::newDialog, message.optString("content"), value -> {
+        ChatControls.bind(row, this::newDialog, message.optString("content"), () -> branch(message), value -> {
             if (sending || slotId(activeSlot).equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
             if (!history.contains(message)) { toast("消息已变化"); return; }
             try {
@@ -963,23 +971,25 @@ public class MainActivity extends Activity {
             sys.put("role", "system");
             // 层次：世界观（常量）-> 场景（此刻）-> 人设（角色）-> 记忆
             StringBuilder sysBuf = new StringBuilder();
-            String world = getWorld(slotIndex);
+            String[] settings = PromptBudget.fit(PromptBudget.query(history), getWorld(slotIndex),
+                    getScene(slotIndex), myPersona(slotIndex), persona);
+            String world = settings[0];
             if (!TextUtils.isEmpty(world)) {
                 sysBuf.append("\u3010\u4e16\u754c\u89c2\u3011\n").append(world).append("\n\n");
             }
-            String scene = getScene(slotIndex);
+            String scene = settings[1];
             if (!TextUtils.isEmpty(scene)) {
                 sysBuf.append("\u3010\u573a\u666f\u3011\n").append(scene).append("\n\n");
             }
-            sysBuf.append(buildMeBlock(slotIndex));
-            sysBuf.append(persona);
+            sysBuf.append(buildMeBlock(slotIndex, settings[2]));
+            sysBuf.append("【你扮演的主角：").append(mainName).append("】\n").append(settings[3]);
             String memBlock = buildMemoryBlock(slotIndex);
             if (!TextUtils.isEmpty(memBlock)) sysBuf.append("\n\n").append(memBlock);
             // 输出格式约定：旁白 / 主角 / 客串角色
             sysBuf.append("\n\n【输出格式】\n");
             sysBuf.append("你要输出 0~3 段，每段以标签开头，另起一行写内容：\n");
             sysBuf.append("【旁白】—— 环境、时间、动作、氛围的简短描写，不属于任何角色。可选。\n");
-            sysBuf.append("【你的角色名】—— 你本人的台词与动作。\n");
+            sysBuf.append("【").append(mainName).append("】—— 主角本人的台词与动作。玩家身份里的名字不得作为发言标签。\n");
             if (prefs.getBoolean("guestEnabled", true)) {
                 sysBuf.append("【场景中其他人的名字】—— 如果场景里其他人物在场且应该说话，可以让它们出场，但不要抢你的戏。\n");
             }
@@ -1572,12 +1582,13 @@ public class MainActivity extends Activity {
     }
 
     private String buildMeBlock() { return buildMeBlock(activeSlot); }
-    private String buildMeBlock(int idx) {
+    private String buildMeBlock(int idx) { return buildMeBlock(idx, myPersona(idx)); }
+    private String buildMeBlock(int idx, String identity) {
         if (!hasMe(idx)) return "";
         StringBuilder sb = new StringBuilder();
         sb.append("\u3010\u73a9\u5bb6\uff08\u5bf9\u8bdd\u7684\u4eba\uff09\u3011\n");
         if (!TextUtils.isEmpty(myName(idx))) sb.append("\u540d\u5b57\uff1a").append(myName(idx)).append("\n");
-        if (!TextUtils.isEmpty(myPersona(idx))) sb.append(myPersona(idx)).append("\n");
+        if (!TextUtils.isEmpty(identity)) sb.append(identity).append("\n");
         sb.append("\u4ee5\u4e0a\u662f\u73a9\u5bb6\u7684\u8eab\u4efd\uff0c\u4ec5\u4f9b\u7406\u89e3\u5bf9\u65b9\u662f\u8c01\u3002\n");
         sb.append("\u4f60\u4e0d\u662f\u4ed6/\u5979\uff0c\u4e0d\u8981\u66ff\u4ed6/\u5979\u8bf4\u8bdd\u3001\u4ee3\u4ed6/\u5979\u884c\u52a8\u6216\u4ee3\u5199\u53f0\u8bcd\u3002\n\n");
         return sb.toString();
@@ -1715,7 +1726,7 @@ public class MainActivity extends Activity {
         refreshTitle();
         renderHistory();
         scrollToBottom();
-        toast("已切换到「" + slotName(activeSlot) + "」");
+        toast("已切换到「" + slotLabel(activeSlot) + "」");
     }
 
     private String newSlotId() {
@@ -1781,13 +1792,14 @@ public class MainActivity extends Activity {
     private void confirmNewChat() {
         newDialog()
                 .setTitle("开始新对话")
-                .setMessage("将清空聊天、关系与表达偏好、剧情时间线，保留长期记忆和日记。")
+                .setMessage("清空聊天和剧情时间线。保留当前关系、表达偏好、长期记忆和日记。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
                     String sid = slotId(activeSlot);
                     cancelDiary(sid);
-                    prefs.edit().remove("relation_" + sid).remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid)
+                    JSONObject carry = RoleState.newChat(relation(activeSlot), history, slotName(activeSlot), false);
+                    prefs.edit().putString("relation_" + sid, carry.toString()).remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid)
                             .putString("history_" + sid, "[]").apply();
                     history.clear();
                     String greeting = getFirstMes();
@@ -1817,10 +1829,10 @@ public class MainActivity extends Activity {
     private void showCardMenu() {
         final int n = saveSlots.length();
         // 每个存档 + 三个导入/新建项
-        final String[] items = new String[n + 6];
+        final String[] items = new String[n + 8];
         for (int i = 0; i < n; i++) {
             int cnt = slotMessageCount(i);
-            items[i] = (i == activeSlot ? "\u25cf " : "\u25cb ") + slotName(i)
+            items[i] = (i == activeSlot ? "\u25cf " : "\u25cb ") + slotLabel(i)
                      + "\uff08" + cnt + " \u6761\uff09";
         }
         String w = getWorld(), sc = getScene();
@@ -1834,6 +1846,8 @@ public class MainActivity extends Activity {
                      + (hasMe() ? "（" + myName() + "）" : "（未设置）");
         items[n + 4] = "备份 / 恢复存档";
         items[n + 5] = "当前角色 · 关系与表达";
+        items[n + 6] = "复制当前存档";
+        items[n + 7] = "查找存档";
         newDialog()
                 .setTitle("\u5b58\u6863 / \u4eba\u8bbe / \u8bbe\u5b9a")
                 .setItems(items, (d, which) -> {
@@ -1848,6 +1862,12 @@ public class MainActivity extends Activity {
                         pickLayerFile("scene");
                     } else if (which == n + 3) {
                         showMeDialog();
+                    } else if (which == n + 7) {
+                        ArchiveSearch.show(this::newDialog, java.util.Arrays.asList(items).subList(0, n), i -> {
+                            if (i == activeSlot) showSlotActions(i); else switchSlot(i);
+                        });
+                    } else if (which == n + 6) {
+                        branch(null);
                     } else if (which == n + 5) {
                         showRelation();
                     } else {
@@ -1868,7 +1888,7 @@ public class MainActivity extends Activity {
                 "\u5220\u9664\u6b64\u5b58\u6863"
         };
         newDialog()
-                .setTitle("\u300c" + slotName(idx) + "\u300d")
+                .setTitle("\u300c" + slotLabel(idx) + "\u300d")
                 .setItems(ops, (d, which) -> {
                     if (which == 0) editSlotPersona(idx);
                     else if (which == 1) {
@@ -1883,7 +1903,7 @@ public class MainActivity extends Activity {
                     }
                     else if (which == 2) {
                         final EditText et = new EditText(this);
-                        et.setText(slotName(idx));
+                        et.setText(slotLabel(idx));
                         et.setSelection(et.getText().length());
                         newDialog()
                                 .setTitle("\u91cd\u547d\u540d\u5b58\u6863")
@@ -1892,7 +1912,7 @@ public class MainActivity extends Activity {
                                 .setPositiveButton("\u4fdd\u5b58", (dd, ww) -> {
                                     JSONObject o = slot(idx);
                                     if (o != null) {
-                                        try { o.put("name", et.getText().toString().trim()); }
+                                        try { o.put(o.has("label") ? "label" : "name", et.getText().toString().trim()); }
                                         catch (Exception ignored) { }
                                         persistSlots();
                                         refreshTitle();
@@ -1902,7 +1922,7 @@ public class MainActivity extends Activity {
                     }
                     else {
                         newDialog()
-                                .setTitle("\u5220\u9664\u300c" + slotName(idx) + "\u300d\uff1f")
+                                .setTitle("\u5220\u9664\u300c" + slotLabel(idx) + "\u300d\uff1f")
                                 .setMessage("\u8be5\u5b58\u6863\u7684\u4eba\u8bbe\u3001\u804a\u5929\u8bb0\u5f55\u3001\u65e5\u8bb0\u3001\u4e16\u754c\u89c2\u4e0e\u573a\u666f\u90fd\u4f1a\u5220\u9664\u3002")
                                 .setNegativeButton("\u53d6\u6d88", null)
                                 .setPositiveButton("\u5220\u9664", (dd, ww) -> deleteSlot(idx))
@@ -2001,7 +2021,7 @@ public class MainActivity extends Activity {
                         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                         intent.addCategory(Intent.CATEGORY_OPENABLE);
                         intent.setType("application/json");
-                        String filename = slotName(activeSlot).replaceAll("[/\\\\:*?\"<>|]", "_");
+                        String filename = slotLabel(activeSlot).replaceAll("[/\\\\:*?\"<>|]", "_");
                         intent.putExtra(Intent.EXTRA_TITLE, "cos-" + filename + "-backup.json");
                         launchDocument(intent, REQ_EXPORT_ARCHIVE, slotId(activeSlot));
                     } else {
@@ -2067,10 +2087,32 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void branch(JSONObject message) {
+        if (sending || slotId(activeSlot).equals(diaryTarget)) { toast("请等当前生成结束"); return; }
+        int end = message == null ? history.size() : history.indexOf(message) + 1;
+        if (message != null && end == 0) { toast("消息已变化"); return; }
+        String source = slotId(activeSlot);
+        boolean full = end == history.size();
+        PlotBranch.ask(this::newDialog, slotLabel(activeSlot) + (full ? " · 副本" : " · 分支 " + end), full, title -> {
+            if (!source.equals(slotId(activeSlot))) return;
+            try {
+                JSONObject backup = ArchiveBackup.capture("cos", saveSlots.getJSONObject(activeSlot), prefs, source);
+                restoreArchiveBackup(PlotBranch.fork(backup, end), title, true);
+                offerRetry();
+            } catch (Exception e) { toast("创建分支失败：" + e.getMessage()); }
+        });
+    }
+
     private void restoreArchiveBackup(JSONObject backup, String name) {
+        restoreArchiveBackup(backup, name + "（导入）", false);
+    }
+
+    private void restoreArchiveBackup(JSONObject backup, String name, boolean branch) {
         try {
             String id = newSlotId();
-            JSONObject entry = new JSONObject().put("id", id).put("name", name + "（导入）");
+            JSONObject entry = new JSONObject().put("id", id).put("name", ChatApi.string(backup, "name"));
+            String label = ChatApi.string(backup, "label");
+            entry.put("label", branch || label.isEmpty() ? name : label + "（导入）");
             entry.put("persona", ChatApi.string(backup, "persona"))
                     .put("firstMes", ChatApi.string(backup, "firstMes"));
             SharedPreferences.Editor edit = prefs.edit();

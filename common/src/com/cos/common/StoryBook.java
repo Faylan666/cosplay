@@ -57,6 +57,7 @@ public final class StoryBook {
         List<JSONObject> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (int i = log.size() - 1; i >= Math.max(0, log.size() - 40); i--) {
+            if (log.get(i).has("privateTo")) continue;
             String text = player(log.get(i));
             if (text.isEmpty() || text.length() > 195 || !seen.add(text)) continue;
             int type = matches(text, "约好|答应|下次|明天|说定|约定") ? 2
@@ -107,6 +108,7 @@ public final class StoryBook {
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
         StringBuilder query = new StringBuilder();
         for (int i = Math.max(0, end - 8); i < end; i++) {
+            if (log.get(i).has("privateTo")) continue;
             String text = player(log.get(i));
             if (!text.isEmpty()) query.append(DiaryMemory.excerpt(text, 500)).append('\n');
         }
