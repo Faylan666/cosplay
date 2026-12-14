@@ -6,6 +6,8 @@ import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.view.ViewGroup;
+import android.view.View;
+import android.text.TextUtils;
 import android.widget.*;
 
 import java.util.ArrayList;
@@ -20,12 +22,13 @@ public final class DiaryBrowser {
 
     public static final class Entry {
         final int index;
-        final String label, body;
+        final String label, body, mood;
 
-        public Entry(int index, String label, String body) {
+        public Entry(int index, String label, String body, String mood) {
             this.index = index;
             this.label = label;
             this.body = body;
+            this.mood = mood;
         }
 
         @Override public String toString() { return label; }
@@ -47,8 +50,16 @@ public final class DiaryBrowser {
         empty.setText("没有找到匹配的日记");
         empty.setPadding(pad, pad, pad, pad);
         box.addView(empty);
-        ArrayAdapter<Entry> adapter = new ArrayAdapter<>(context, android.R.layout.simple_list_item_1,
-                new ArrayList<>(entries));
+        ArrayAdapter<Entry> adapter = new ArrayAdapter<Entry>(context, android.R.layout.simple_list_item_1,
+                new ArrayList<>(entries)) {
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                TextView title = (TextView) super.getView(position, recycled, parent);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                title.setTextSize(16);
+                return title;
+            }
+        };
         ListView list = new ListView(context);
         list.setAdapter(adapter);
         list.setEmptyView(empty);
@@ -63,7 +74,8 @@ public final class DiaryBrowser {
                         Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
                 List<Entry> found = new ArrayList<>();
                 for (Entry entry : entries) {
-                    if (p == null || p.matcher(entry.label).find() || p.matcher(entry.body).find()) found.add(entry);
+                    if (p == null || p.matcher(entry.label).find() || p.matcher(entry.mood).find()
+                            || p.matcher(entry.body).find()) found.add(entry);
                 }
                 FilterResults result = new FilterResults();
                 result.values = found;

@@ -119,6 +119,58 @@ public class ChatNavigationTest {
         controller.pause().stop().destroy();
     }
 
+    @Test public void singleDiaryMoods() throws Exception { checkMoods(com.cos.chat.MainActivity.class, false); }
+    @Test public void groupDiaryMoods() throws Exception { checkMoods(com.coss.group.MainActivity.class, true); }
+
+    private void checkMoods(Class<? extends Activity> type, boolean group) throws Exception {
+        String key = group ? "diary_a0" : "diary_default";
+        String mood = "嘴硬、嘴硬、害羞，又高兴、害羞、安心";
+        JSONArray entries = new JSONArray();
+        for (int i = 0; i < 33; i++) {
+            entries.put(new JSONObject().put("date", i < 2 ? "2026-12-14" : "2026-12-13")
+                    .put("role", "梅").put("time", "02:11:31")
+                    .put("mood", i == 0 ? mood : "嘴硬").put("content", "正文" + i));
+        }
+        android.content.SharedPreferences prefs = RuntimeEnvironment.getApplication()
+                .getSharedPreferences(group ? "coss" : "cos", 0);
+        prefs.edit().putString("key", "offline").putString(key, entries.toString()).commit();
+        Activity app = Robolectric.buildActivity(type).setup().get();
+        for (int step = 0; step < 2; step++) {
+            call(app, "viewDiaries");
+            idle();
+            AlertDialog browser = ShadowAlertDialog.getLatestAlertDialog();
+            View panel = browser.getWindow().getDecorView();
+            ListView list = find(panel, ListView.class, null);
+            assertEquals(33 - step, list.getCount());
+            find(panel, EditText.class, null).setText("安心");
+            waitFor(list, 1);
+            TextView row = (TextView)list.getAdapter().getView(0, null, list);
+            assertEquals(1, row.getMaxLines());
+            assertEquals(android.text.TextUtils.TruncateAt.END, row.getEllipsize());
+            assertTrue(row.getText().toString().endsWith("嘴硬、害羞、又高兴…"));
+            list.performItemClick(null, 0, 0);
+            idle();
+            AlertDialog detail = ShadowAlertDialog.getLatestAlertDialog();
+            TextView text = detail.findViewById(android.R.id.message);
+            assertTrue(text.getText().toString().contains(step == 0 ? mood : mood + "、嘴硬"));
+            if (step == 0) {
+                assertEquals(entries.toString(), prefs.getString(key, ""));
+                detail.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+                idle();
+                ShadowAlertDialog.getLatestAlertDialog().getListView().performItemClick(null, 5, 5);
+                idle();
+                ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                idle();
+                JSONObject merged = new JSONArray(prefs.getString(key, "")).getJSONObject(0);
+                assertEquals("正文0\n\n正文1", merged.getString("content"));
+                assertEquals("嘴硬、害羞、又高兴…", merged.getString("mood"));
+                assertTrue(com.cos.common.DiaryText.export(java.util.Collections.singletonList(merged))
+                        .contains(mood + "、嘴硬"));
+            } else detail.dismiss();
+            browser.dismiss();
+        }
+    }
+
     @Test public void diarySearchUsesOriginalIndex() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         JSONArray diary = new JSONArray()

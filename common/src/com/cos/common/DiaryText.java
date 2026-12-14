@@ -50,7 +50,8 @@ public final class DiaryText {
         String date = ChatApi.string(entry, "date");
         String time = ChatApi.string(entry, "time");
         String role = ChatApi.string(entry, "role");
-        String mood = ChatApi.string(entry, "mood");
+        String mood = ChatApi.string(entry, "moodHistory");
+        if (mood.isEmpty()) mood = ChatApi.string(entry, "mood");
         int mode = DiaryMemory.normalize(entry.optInt("memoryMode"));
         if (mode != DiaryMemory.RECENT || (!date.isEmpty() && !date.matches("\\d{4}-\\d{2}-\\d{2}"))
                 || (!time.isEmpty() && !time.matches("\\d{2}:\\d{2}(?::\\d{2})?"))

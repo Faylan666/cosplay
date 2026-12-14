@@ -47,6 +47,7 @@ import com.cos.common.RoleDialog;
 import com.cos.common.ChatDraft;
 import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
+import com.cos.common.DiaryMood;
 import com.cos.common.DiaryBrowser;
 import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
@@ -1326,7 +1327,7 @@ public class MainActivity extends Activity {
         if (!TextUtils.isEmpty(d.time) && !TextUtils.isEmpty(d.date)) sb.append(' ').append(d.time);
         if (!TextUtils.isEmpty(d.mood)) {
             if (sb.length() > 0) sb.append(" · ");
-            sb.append(d.mood);
+            sb.append(DiaryMood.summary(d.mood));
         }
         if (sb.length() == 0) {
             String body = d.content == null ? "" : d.content.trim().replace("\n", " ");
@@ -1348,7 +1349,7 @@ public class MainActivity extends Activity {
         for (int i = latest.size() - 1; i >= 0; i--) {
             Diary entry = latest.get(i);
             if (date != null && !date.equals(entry.date)) continue;
-            entries.add(new DiaryBrowser.Entry(i, diaryLabel(entry), entry.content));
+            entries.add(new DiaryBrowser.Entry(i, diaryLabel(entry), entry.content, entry.fullMood()));
         }
         if (entries.isEmpty()) { toast("这一天没有日记"); return; }
         DiaryBrowser.show(this::newDialog, date == null ? "日记" : date, entries,
@@ -1360,7 +1361,7 @@ public class MainActivity extends Activity {
         if (a == null || b == null) return false;
         return TextUtils.equals(a.date, b.date)
                 && TextUtils.equals(a.time, b.time)
-                && TextUtils.equals(a.mood, b.mood)
+                && TextUtils.equals(a.fullMood(), b.fullMood())
                 && TextUtils.equals(a.content, b.content);
     }
 
@@ -1368,7 +1369,7 @@ public class MainActivity extends Activity {
     private void showDiaryDetail(String id, int index, Diary entry) {
         String[] options = {"按最近顺序", "固定到记忆", "排除出记忆", "查看原始对话", "重新生成并预览", "合并同日同作者日记"};
         newDialog().setTitle("日记")
-                .setMessage(DiaryText.detail(entry.date, entry.time, entry.mood, entry.content))
+                .setMessage(DiaryText.detail(entry.date, entry.time, entry.fullMood(), entry.content))
                 .setPositiveButton("关闭", null)
                 .setNeutralButton("更多操作", (dialog, which) -> newDialog()
                         .setTitle("日记操作")
@@ -1422,20 +1423,26 @@ public class MainActivity extends Activity {
                         toast("日记已变化，请重新打开"); return;
                     }
                     Diary first = null;
+                    StringBuilder moods = new StringBuilder();
                     int count = 0;
                     Iterator<Diary> it = latest.iterator();
                     while (it.hasNext()) {
                         Diary item = it.next();
                         if (!entry.date.equals(item.date) || entry.memoryMode != item.memoryMode) continue;
+                        if (!item.fullMood().isEmpty()) {
+                            if (moods.length() > 0) moods.append("、");
+                            moods.append(item.fullMood());
+                        }
                         count++;
                         if (first == null) { first = item; continue; }
                         first.content += "\n\n" + item.content;
-                        if (!item.mood.isEmpty()) first.mood += (first.mood.isEmpty() ? "" : "、") + item.mood;
                         if (first.sources == null || item.sources == null) first.sources = null;
                         else for (int i = 0; i < item.sources.length(); i++) first.sources.put(item.sources.opt(i));
                         it.remove();
                     }
                     if (count < 2) { toast("没有可合并的其他日记"); return; }
+                    first.moodHistory = moods.toString();
+                    first.mood = DiaryMood.summary(first.moodHistory);
                     writeDiaries(id, latest);
                     toast("已合并 " + count + " 篇日记");
                 }).show();
@@ -1487,6 +1494,7 @@ public class MainActivity extends Activity {
                     }
                     latest.get(index).content = reply.content;
                     latest.get(index).mood = reply.mood;
+                    latest.get(index).moodHistory = "";
                     writeDiaries(id, latest);
                     toast("已替换日记");
                 }).show();
@@ -1658,6 +1666,9 @@ public class MainActivity extends Activity {
 
     /** 一条日记，字段对齐原版导出（去掉 affection/diaryId）。 */
     static class Diary implements DiaryMemory.Entry {
+        String moodHistory = "";
+        String fullMood() { return moodHistory.isEmpty() ? mood : moodHistory; }
+
         JSONArray sources;
         int memoryMode = DiaryMemory.RECENT;
 
@@ -1672,6 +1683,7 @@ public class MainActivity extends Activity {
                 o.put("time", time);
                 o.put("content", content);
                 o.put("mood", mood);
+                if (!moodHistory.isEmpty()) o.put("moodHistory", moodHistory);
                 if (sources != null) o.put("sources", sources);
                 if (memoryMode != DiaryMemory.RECENT) o.put("memoryMode", memoryMode);
                 return o;
@@ -1680,6 +1692,7 @@ public class MainActivity extends Activity {
 
         static Diary from(JSONObject o) {
             Diary d = new Diary();
+            d.moodHistory = ChatApi.string(o, "moodHistory");
             d.date    = o.optString("date", "");
             d.time    = o.optString("time", "");
             d.content = o.optString("content", "");
