@@ -38,6 +38,7 @@ import com.cos.common.StoryBook;
 import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
 import com.cos.common.ChatControls;
+import com.cos.common.ChatAppearance;
 import com.cos.common.ReplyChoices;
 import com.cos.common.ReplyStyle;
 import com.cos.common.RoleState;
@@ -65,6 +66,7 @@ import java.util.List;
  *   2. 逐轮模式：轮流把每个人单独叫起来说一句
  */
 public class MainActivity extends Activity {
+    private ChatAppearance appearance;
 
     // ---- 配色：浅色 / 深色两套，由 applyTheme() 在 onCreate 里赋值 ----
     static final int THEME_LIGHT = 0;
@@ -186,7 +188,7 @@ public class MainActivity extends Activity {
         loadLog();
 
         roundRobin = prefs.getBoolean("roundRobin", true);
-        buildUi();
+        buildUi(b);
         loadDraft();
         if (b != null) {
             pendingDocumentId = b.getString("documentId");
@@ -428,6 +430,7 @@ public class MainActivity extends Activity {
         if (idx < 0 || idx >= archives.length()) return;
         if (archives.length() <= 1) { toast("\u81f3\u5c11\u4fdd\u7559\u4e00\u4e2a\u5b58\u6863"); return; }
         String id = archId(idx);
+        if (appearance != null) appearance.delete(id);
         cancelDiary(id);
         boolean removingCurrent = idx == activeArch;
         if (removingCurrent) cancelChat();
@@ -859,7 +862,7 @@ public class MainActivity extends Activity {
         return g;
     }
 
-    private void buildUi() {
+    private void buildUi(Bundle state) {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(C_BG_PAGE);
@@ -961,6 +964,12 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         applyWindowChrome();
+        appearance = new ChatAppearance(this, state, scroll, inputBar, C_TEXT_MAIN, C_INPUT_BG, () -> {
+            if (sending) return;
+            boolean retry = retryRow != null;
+            renderLog();
+            if (retry) offerRetry();
+        }, bar, castBar, divider);
     }
 
     /** 状态栏/导航栏跟着主题走。 */
@@ -1046,6 +1055,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderLog() {
+        appearance.select(archName());
         choiceRow = null;
         retryRow = null;
         removePreview();
@@ -1077,7 +1087,7 @@ public class MainActivity extends Activity {
         if ("narrator".equals(who)) {
             TextView tv = new TextView(this);
             tv.setText(content);
-            tv.setTextSize(12);
+            appearance.style(tv, -3);
             tv.setTextColor(C_NARRATOR);
             tv.setGravity(Gravity.CENTER);
             tv.setPadding(dp(20), dp(8), dp(20), dp(8));
@@ -1103,9 +1113,8 @@ public class MainActivity extends Activity {
 
         TextView body = new TextView(this);
         body.setText(content);
-        body.setTextSize(15);
+        appearance.style(body, 0);
         body.setTextColor(bubbleTextColor(mine));
-        body.setLineSpacing(dp(2), 1f);
         body.setBackground(round(mine ? C_PRIMARY : C_BG_CARD, dp(14),
                 mine ? 0 : C_BORDER));
         body.setPadding(dp(13), dp(10), dp(13), dp(10));
@@ -1211,6 +1220,22 @@ public class MainActivity extends Activity {
                 toast("修改失败");
             }
         });
+        if (!appearance.avatars()) return;
+        String who = messageWho(message);
+        if ("narrator".equals(who)) return;
+        boolean mine = "user".equals(who);
+        String name = mine ? myName() : message.optString("name");
+        String key = mine ? "player" : null;
+        if (!mine) {
+            for (Role member : cast) {
+                if (ChatAppearance.matches(message, member.uid, member.name)) {
+                    key = "member-" + member.uid;
+                    name = member.name;
+                    break;
+                }
+            }
+        }
+        appearance.decorate(msgContainer, row, mine, key, name);
     }
 
     private boolean recorded(int player) {
@@ -1256,8 +1281,15 @@ public class MainActivity extends Activity {
                 && SceneAccess.visible(source, java.util.Collections.singleton(member.uid), direct)) audience.put(member.uid);
         for (JSONObject line : turn) {
             SceneAccess.stamp(line, audience, direct);
-            if (source.has("privateName")) try { line.put("privateName", source.optString("privateName")); }
-            catch (org.json.JSONException ignored) { }
+            try {
+                if (source.has("privateName")) line.put("privateName", source.optString("privateName"));
+                for (Role member : cast) {
+                    if (member.name.equals(line.optString("name"))) {
+                        line.put("speakerId", member.uid);
+                        break;
+                    }
+                }
+            } catch (org.json.JSONException ignored) { }
         }
         if (generatingChoice) {
             int p = ReplyChoices.player(log);
@@ -2487,6 +2519,7 @@ public class MainActivity extends Activity {
                         cancelChat();
                         cancelDiary(archName());
                         cast.remove(r);
+                        appearance.removeMember(r.uid);
                         if (queuedSpeaker == r) queuedSpeaker = null;
                         if (!cast.isEmpty()) roundCursor %= cast.size();
                         else roundCursor = 0;
@@ -2773,6 +2806,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        appearance.save(state);
         state.putString("documentId", pendingDocumentId);
         state.putInt("documentRequest", pendingDocumentRequest);
         state.putString("documentLayer", pendingLayer);
@@ -2797,6 +2831,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (appearance.result(request, result, data)) return;
         if (request != pendingDocumentRequest) return;
         String id = pendingDocumentId;
         String layer = pendingLayer;
@@ -3182,6 +3217,16 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
+        android.widget.Button style = new android.widget.Button(this);
+        style.setText("聊天外观");
+        box.addView(style);
+        style.setOnClickListener(v -> {
+            if (sending) { toast("请等回复结束再调整外观"); return; }
+            java.util.Map<String, String> members = new java.util.LinkedHashMap<>();
+            for (Role member : cast) members.put("member-" + member.uid, member.name);
+            appearance.show(this::newDialog, members);
+        });
+
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
@@ -3397,6 +3442,7 @@ public class MainActivity extends Activity {
             stopReply();
             return;
         }
+        if (appearance.leave()) return;
         super.onBackPressed();
     }
 }

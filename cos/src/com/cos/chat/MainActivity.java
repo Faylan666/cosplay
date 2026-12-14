@@ -37,6 +37,7 @@ import com.cos.common.StoryBook;
 import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
 import com.cos.common.ChatControls;
+import com.cos.common.ChatAppearance;
 import com.cos.common.ReplyChoices;
 import com.cos.common.ReplyStyle;
 import com.cos.common.RoleState;
@@ -57,6 +58,7 @@ import java.util.Iterator;
 import java.util.List;
 
 public class MainActivity extends Activity {
+    private ChatAppearance appearance;
 
     // ---- 配色：浅色 / 深色两套，由 applyTheme() 在 onCreate 里赋值 ----
     static final int THEME_LIGHT = 0;
@@ -162,7 +164,7 @@ public class MainActivity extends Activity {
         loadSlots();
         migrateLayers();
         migrateMe();
-        buildUi();
+        buildUi(b);
         loadDraft();
         if (b != null) {
             pendingDocumentId = b.getString("documentId");
@@ -262,7 +264,7 @@ public class MainActivity extends Activity {
                 getResources().getDisplayMetrics());
     }
 
-    private void buildUi() {
+    private void buildUi(Bundle state) {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(C_BG_PAGE);
@@ -356,6 +358,12 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         applyWindowChrome();
+        appearance = new ChatAppearance(this, state, scroll, inputBar, C_TEXT_MAIN, C_INPUT_BG, () -> {
+            if (sending) return;
+            boolean retry = retryRow != null;
+            renderHistory();
+            if (retry) offerRetry();
+        }, bar, divider);
     }
 
     /** 状态栏/导航栏跟着主题走；深色下关掉 light status bar（否则图标看不见）。 */
@@ -436,6 +444,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderHistory() {
+        appearance.select(slotId(activeSlot));
         choiceRow = null;
         retryRow = null;
         removePreview();
@@ -472,10 +481,9 @@ public class MainActivity extends Activity {
         if ("narrator".equals(who)) {
             TextView tv = new TextView(this);
             tv.setText(content);
-            tv.setTextSize(13);
+            appearance.style(tv, -2);
             tv.setTextColor(C_TEXT_SUB);
             tv.setGravity(Gravity.CENTER);
-            tv.setLineSpacing(dp(2), 1f);
             tv.setPadding(dp(22), dp(8), dp(22), dp(8));
             msgContainer.addView(tv);
             return;
@@ -505,9 +513,8 @@ public class MainActivity extends Activity {
 
         TextView tv = new TextView(this);
         tv.setText(content);
-        tv.setTextSize(15);
+        appearance.style(tv, 0);
         tv.setTextColor(bubbleTextColor(mine));
-        tv.setLineSpacing(dp(2), 1f);
         tv.setBackground(makeRound(mine ? C_PRIMARY : C_BG_CARD, dp(14),
                 mine ? 0 : (isGuest ? C_PRIMARY_DARK : C_BORDER)));
         tv.setPadding(dp(13), dp(10), dp(13), dp(10));
@@ -700,6 +707,13 @@ public class MainActivity extends Activity {
                 toast("修改失败");
             }
         });
+        if (!appearance.avatars()) return;
+        String who = message.optString("who");
+        if ("narrator".equals(who)) return;
+        boolean mine = "user".equals(who) || (who.isEmpty() && !"assistant".equals(message.optString("role")));
+        String main = slotName(activeSlot);
+        String name = mine ? myName() : emptyTo(message.optString("name"), main);
+        appearance.decorate(msgContainer, row, mine, mine ? "player" : main.equals(name) ? "main" : null, name);
     }
 
     private boolean recorded(int player) {
@@ -1769,6 +1783,7 @@ public class MainActivity extends Activity {
         if (idx < 0 || idx >= saveSlots.length()) return;
         if (saveSlots.length() <= 1) { toast("至少保留一个存档"); return; }
         String sid = slotId(idx);
+        if (appearance != null) appearance.delete(sid);
         cancelDiary(sid);
         boolean removingCurrent = idx == activeSlot;
         if (removingCurrent) cancelChat();
@@ -2156,6 +2171,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        appearance.save(state);
         state.putString("documentId", pendingDocumentId);
         state.putInt("documentRequest", pendingDocumentRequest);
         state.putString("documentLayer", pendingLayer);
@@ -2180,6 +2196,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (appearance.result(request, result, data)) return;
         if (request != pendingDocumentRequest) return;
         String id = pendingDocumentId;
         String layer = pendingLayer;
@@ -2631,6 +2648,16 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
+        android.widget.Button style = new android.widget.Button(this);
+        style.setText("聊天外观");
+        box.addView(style);
+        style.setOnClickListener(v -> {
+            if (sending) { toast("请等回复结束再调整外观"); return; }
+            java.util.Map<String, String> members = new java.util.LinkedHashMap<>();
+            members.put("main", slotName(activeSlot));
+            appearance.show(this::newDialog, members);
+        });
+
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
@@ -2815,6 +2842,7 @@ public class MainActivity extends Activity {
             stopReply();
             return;
         }
+        if (appearance.leave()) return;
         super.onBackPressed();
     }
 }
