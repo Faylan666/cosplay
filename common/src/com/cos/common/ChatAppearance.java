@@ -26,6 +26,8 @@ public final class ChatAppearance {
     private final int foreground, background;
     private final int normalFlags;
     private CheckBox avatarToggle;
+    private int primary, card, mineText, narrationText;
+    private ChatBubble bubbles;
 
     public ChatAppearance(Activity activity, Bundle state, ScrollView scroll, LinearLayout inputBar,
                           int foreground, int background, Runnable redraw, View... headers) {
@@ -106,6 +108,66 @@ public final class ChatAppearance {
         text.setLineSpacing(dp(GAPS[gap]), 1f);
     }
 
+    public void bubbleDefaults(int primary, int card, int mineText, int narrationText) {
+        this.primary = primary;
+        this.card = card;
+        this.mineText = mineText;
+        this.narrationText = narrationText;
+        loadBubbles();
+    }
+
+    private void loadBubbles() {
+        bubbles = palette(prefs.getInt("tint", 0), prefs.getInt("opacity", 0), prefs.getInt("actions", 0));
+    }
+
+    private ChatBubble palette(int tint, int opacity, int actions) {
+        return new ChatBubble(primary, card, mineText, foreground, narrationText, tint, opacity, actions == 1);
+    }
+
+    private GradientDrawable rounded(int color, int stroke) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(14));
+        if (stroke != 0) shape.setStroke(dp(1), stroke);
+        return shape;
+    }
+
+    public void bubble(TextView view, String content, boolean mine, int stroke) {
+        style(view, 0);
+        drawBubble(view, content, mine, stroke, bubbles);
+    }
+
+    private void drawBubble(TextView view, String content, boolean mine, int stroke, ChatBubble colors) {
+        view.setTextColor(mine ? colors.playerInk : colors.roleInk);
+        view.setBackground(rounded(mine ? colors.playerFill : colors.roleFill, stroke));
+        view.setText(colors.display(content));
+    }
+
+    public void stream(TextView view, String content) {
+        view.setText(bubbles.display(content));
+    }
+
+    public void narrator(TextView view, String content, int offset) {
+        style(view, offset);
+        view.setText(content);
+        drawNarrator(view, bubbles);
+    }
+
+    private void drawNarrator(TextView view, ChatBubble colors) {
+        view.setTextColor(colors.narrationInk);
+        view.setBackground(colors.actionInk == 0 ? null : rounded(colors.roleFill, 0));
+    }
+
+    private TextView sample(LinearLayout box, int gravity) {
+        TextView text = new TextView(box.getContext());
+        text.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = gravity;
+        lp.bottomMargin = dp(4);
+        box.addView(text, lp);
+        return text;
+    }
+
     public boolean avatars() { return prefs.getBoolean("avatars", false); }
 
     public void decorate(LinearLayout container, View message, boolean mine, String key, String name) {
@@ -164,19 +226,26 @@ public final class ChatAppearance {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), dp(8));
         scroll.addView(box);
-        TextView preview = new TextView(box.getContext());
-        preview.setText("（推开窗）风停了。\n要一起出去走走吗？");
-        preview.setTextColor(foreground);
-        preview.setPadding(dp(8), dp(10), dp(8), dp(14));
-        box.addView(preview);
-        String[] keys = {"size", "face", "gap", "strength"};
-        String[] labels = {"字号", "字体", "行距", "背景浓度"};
+        TextView narration = sample(box, Gravity.CENTER_HORIZONTAL);
+        narration.setText("雨停了。");
+        TextView preview = sample(box, Gravity.START);
+        TextView player = sample(box, Gravity.END);
+        String[] keys = {"size", "face", "gap", "strength", "tint", "opacity", "actions"};
+        String[] labels = {"字号", "字体", "行距", "背景浓度", "气泡配色", "气泡不透明度", "动作与旁白"};
         String[][] options = {{"15", "17", "19", "22", "13"}, {"系统", "衬线", "等宽"},
-                {"标准", "宽松", "加宽", "紧凑"}, {"标准", "清晰", "淡雅"}};
+                {"标准", "宽松", "加宽", "紧凑"}, {"标准", "清晰", "淡雅"},
+                {"默认", "松绿", "雾蓝", "暮紫", "杏橙"}, {"100%", "90%", "80%"},
+                {"默认", "括号动作与旁白分色"}};
         int[] values = new int[keys.length];
         Button[] buttons = new Button[keys.length];
         Runnable refresh = () -> {
+            ChatBubble colors = palette(values[4], values[5], values[6]);
+            style(narration, -2, values[0], values[2], values[1]);
+            drawNarrator(narration, colors);
             style(preview, 0, values[0], values[2], values[1]);
+            drawBubble(preview, "（推开窗）出去走走吗？", false, 0, colors);
+            style(player, 0, values[0], values[2], values[1]);
+            drawBubble(player, "好啊，等我拿件外套。", true, 0, colors);
             for (int i = 0; i < keys.length; i++)
                 buttons[i].setText(labels[i] + "  ·  " + options[i][values[i]] + "   ▾");
         };
@@ -202,7 +271,7 @@ public final class ChatAppearance {
         focus.setChecked(prefs.getBoolean("focus", false));
         box.addView(focus);
         TextView tip = new TextView(box.getContext());
-        tip.setText("排版和开关在本应用内通用。下方图片仅用于当前存档，选择或移除后立即生效。");
+        tip.setText("排版、配色和开关在本应用内通用。半透明或分色时，气泡会自动调整明暗。下方图片仅用于当前存档，选择或移除后立即生效。");
         tip.setPadding(0, dp(12), 0, dp(6));
         box.addView(tip);
         imageButton(box, dialogs, "聊天背景", ChatPhotos.WALL);
@@ -213,10 +282,12 @@ public final class ChatAppearance {
             SharedPreferences.Editor edit = prefs.edit();
             for (int i = 0; i < keys.length; i++) edit.putInt(keys[i], values[i]);
             edit.putBoolean("avatars", show.isChecked()).putBoolean("focus", focus.isChecked()).apply();
+            loadBubbles();
             applyMode();
             redraw.run();
         }).setNegativeButton("关闭", null).setNeutralButton("恢复默认排版", (d, which) -> {
             prefs.edit().clear().apply();
+            loadBubbles();
             applyMode();
             redraw.run();
         }).show();

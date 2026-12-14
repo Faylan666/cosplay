@@ -79,8 +79,8 @@ echo "   d8.jar     : $D8_JAR"
 rm -rf build
 mkdir -p build/classes build/dex
 
-# 1) 编译 Java
-javac -encoding UTF-8 -source 8 -target 8 -nowarn \
+# 1) 编译 Java。保留参数名，避免 JDK 21 生成的匿名类参数在 Build Tools 34 的 D8 中触发空指针。
+javac -parameters -encoding UTF-8 -source 8 -target 8 -nowarn \
       -classpath "$ANDROID_JAR" \
       -sourcepath "src:$ROOT/common/src" \
       -d build/classes "$MAIN_REL"

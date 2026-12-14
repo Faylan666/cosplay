@@ -37,6 +37,8 @@ import com.cos.common.StoryBook;
 import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
 import com.cos.common.ChatControls;
+import com.cos.common.ChatNavigator;
+import com.cos.common.ChatPrivacy;
 import com.cos.common.ChatAppearance;
 import com.cos.common.ReplyChoices;
 import com.cos.common.ReplyStyle;
@@ -45,6 +47,7 @@ import com.cos.common.RoleDialog;
 import com.cos.common.ChatDraft;
 import com.cos.common.ChatPerspective;
 import com.cos.common.DiaryMemory;
+import com.cos.common.DiaryBrowser;
 import com.cos.common.DiaryPrompt;
 import com.cos.common.DiaryReply;
 import com.cos.common.DiaryText;
@@ -59,6 +62,8 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     private ChatAppearance appearance;
+    private ChatNavigator navigator;
+    private ChatPrivacy privacy;
 
     // ---- 配色：浅色 / 深色两套，由 applyTheme() 在 onCreate 里赋值 ----
     static final int THEME_LIGHT = 0;
@@ -98,7 +103,7 @@ public class MainActivity extends Activity {
         int theme = isDarkMode()
                 ? android.R.style.Theme_Material_Dialog_Alert
                 : android.R.style.Theme_Material_Light_Dialog_Alert;
-        return new AlertDialog.Builder(this, theme);
+        return privacy.dialog(theme);
     }
 
     private boolean isDarkMode() { return prefs.getBoolean("darkMode", false); }
@@ -159,12 +164,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        privacy = new ChatPrivacy(this, b);
         prefs = getSharedPreferences("cos", MODE_PRIVATE);
         applyTheme();
         loadSlots();
         migrateLayers();
         migrateMe();
         buildUi(b);
+        privacy.attach();
         loadDraft();
         if (b != null) {
             pendingDocumentId = b.getString("documentId");
@@ -364,6 +371,16 @@ public class MainActivity extends Activity {
             renderHistory();
             if (retry) offerRetry();
         }, bar, divider);
+        appearance.bubbleDefaults(C_PRIMARY, C_BG_CARD, bubbleTextColor(true), C_TEXT_SUB);
+        navigator = new ChatNavigator(this::newDialog, history, this::saveHistory,
+                scroll, inputBar, titleView, C_PRIMARY_DARK, this::scrollToBottom);
+        titleView.setOnClickListener(v -> searchChat(false));
+        titleView.setOnLongClickListener(v -> { searchChat(true); return true; });
+    }
+
+    private void searchChat(boolean favoritesOnly) {
+        if (sending) { toast("请等回复结束再查找"); return; }
+        navigator.search(myName(), slotName(activeSlot), false, favoritesOnly);
     }
 
     /** 状态栏/导航栏跟着主题走；深色下关掉 light status bar（否则图标看不见）。 */
@@ -399,6 +416,7 @@ public class MainActivity extends Activity {
         boolean isDefault = saveSlots.length() == 1 && TextUtils.isEmpty(name);
         titleView.setText(TextUtils.isEmpty(name) || "默认".equals(name)
                 ? "cos" : "cos · " + name);
+        titleView.setContentDescription(titleView.getText() + "，点按查找聊天，长按查看收藏");
     }
 
     private GradientDrawable makeRound(int color, float radius, int stroke) {
@@ -444,6 +462,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderHistory() {
+        navigator.reset();
         appearance.select(slotId(activeSlot));
         choiceRow = null;
         retryRow = null;
@@ -480,9 +499,7 @@ public class MainActivity extends Activity {
     private void renderOne(String who, String name, String content) {
         if ("narrator".equals(who)) {
             TextView tv = new TextView(this);
-            tv.setText(content);
-            appearance.style(tv, -2);
-            tv.setTextColor(C_TEXT_SUB);
+            appearance.narrator(tv, content, -2);
             tv.setGravity(Gravity.CENTER);
             tv.setPadding(dp(22), dp(8), dp(22), dp(8));
             msgContainer.addView(tv);
@@ -512,11 +529,7 @@ public class MainActivity extends Activity {
         }
 
         TextView tv = new TextView(this);
-        tv.setText(content);
-        appearance.style(tv, 0);
-        tv.setTextColor(bubbleTextColor(mine));
-        tv.setBackground(makeRound(mine ? C_PRIMARY : C_BG_CARD, dp(14),
-                mine ? 0 : (isGuest ? C_PRIMARY_DARK : C_BORDER)));
+        appearance.bubble(tv, content, mine, mine ? 0 : (isGuest ? C_PRIMARY_DARK : C_BORDER));
         tv.setPadding(dp(13), dp(10), dp(13), dp(10));
         tv.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.78f));
 
@@ -618,7 +631,9 @@ public class MainActivity extends Activity {
     }
 
     private void scrollToBottom() {
-        scroll.post(() -> scroll.scrollTo(0, Math.max(0, msgContainer.getHeight() - scroll.getHeight())));
+        scroll.post(() -> {
+            if (!navigator.active()) scroll.scrollTo(0, Math.max(0, msgContainer.getHeight() - scroll.getHeight()));
+        });
     }
 
     private void removeTyping() {
@@ -695,7 +710,7 @@ public class MainActivity extends Activity {
 
     private void bindMessage(JSONObject message) {
         View row = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
-        ChatControls.bind(row, this::newDialog, message.optString("content"), () -> branch(message), value -> {
+        navigator.bind(row, message, () -> branch(message), value -> {
             if (sending || slotId(activeSlot).equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
             if (!history.contains(message)) { toast("消息已变化"); return; }
             try {
@@ -793,6 +808,7 @@ public class MainActivity extends Activity {
         if (retry) {
             renderHistory();
         } else {
+            navigator.reset();
             // Sending the next message confirms the currently visible variant.
             if (player >= 0) ReplyChoices.discard(history.get(player));
             input.setText("");
@@ -1074,7 +1090,7 @@ public class MainActivity extends Activity {
                     preview[0] = addBubble(text);
                     previewRow = msgContainer.getChildAt(msgContainer.getChildCount() - 1);
                 } else {
-                    preview[0].setText(text);
+                    appearance.stream(preview[0], text);
                 }
                 scrollToBottom();
             }));
@@ -1293,6 +1309,8 @@ public class MainActivity extends Activity {
                     else if (which == 8) chooseStyle();
                     else clearDiaries();
                 })
+                .setNeutralButton("查找聊天", (d, w) -> searchChat(false))
+                .setPositiveButton("收藏", (d, w) -> searchChat(true))
                 .setNegativeButton("\u5173\u95ed", null)
                 .show();
     }
@@ -1326,69 +1344,15 @@ public class MainActivity extends Activity {
         String id = slotId(activeSlot);
         List<Diary> latest = readDiaries(id);
         if (latest.isEmpty()) { toast("本存档还没有日记"); return; }
-        final List<Diary> rev = new ArrayList<>();
-        List<Integer> indices = new ArrayList<>();
+        List<DiaryBrowser.Entry> entries = new ArrayList<>();
         for (int i = latest.size() - 1; i >= 0; i--) {
-            if (date != null && !date.equals(latest.get(i).date)) continue;
-            rev.add(latest.get(i));
-            indices.add(i);
+            Diary entry = latest.get(i);
+            if (date != null && !date.equals(entry.date)) continue;
+            entries.add(new DiaryBrowser.Entry(i, diaryLabel(entry), entry.content));
         }
-        if (rev.isEmpty()) { toast("这一天没有日记"); return; }
-
-        // 之前直接用 AlertDialog.setItems()：条目一多（13 篇）、每项又换 2~3 行，
-        // 对话框整体高过屏幕被裁切，顶部标题和大半条目点不到、也滚不动。
-        // 改成「固定行高的单行列表 + ScrollView 限高」，条目再多也能完整滚动。
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        TypedValue ripple = new TypedValue();
-        boolean hasRipple = getTheme().resolveAttribute(
-                android.R.attr.selectableItemBackground, ripple, true);
-        for (int i = 0; i < rev.size(); i++) {
-            final int which = i;
-            TextView row = new TextView(this);
-            row.setText(diaryLabel(rev.get(i)));
-            row.setTextSize(16);
-            row.setTextColor(C_TEXT_MAIN);
-            row.setSingleLine(true);
-            row.setEllipsize(TextUtils.TruncateAt.END);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(18), 0, dp(18), 0);
-            row.setClickable(true);
-            if (hasRipple && ripple.resourceId != 0) row.setBackgroundResource(ripple.resourceId);
-            row.setOnClickListener(v -> showDiaryDetail(id, indices.get(which), rev.get(which)));
-            col.addView(row, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
-            if (i < rev.size() - 1) {
-                View line = new View(this);
-                line.setBackgroundColor(C_BORDER);
-                col.addView(line, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, 1));
-            }
-        }
-
-        ScrollView sv = new ScrollView(this);
-        sv.addView(col, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.55f);
-        int wantH = Math.min(maxH, rev.size() * dp(52) + rev.size() + dp(4));
-        sv.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, wantH));
-
-        newDialog()
-                .setTitle((date == null ? "日记" : date) + "（" + rev.size() + " 篇）")
-                .setView(sv)
-                .setNegativeButton("关闭", null)
-                .show();
-        // 不同 ROM 的 AlertDialog 对自定义 view 的测量方式不一样，有的会把
-        // LayoutParams 改成 WRAP_CONTENT；显示后再补一次限高，确保条目多时
-        // 是列表内部滚动，而不是把整个对话框撑出屏幕。
-        sv.post(() -> {
-            ViewGroup.LayoutParams lp = sv.getLayoutParams();
-            if (lp != null && lp.height != wantH) {
-                lp.height = wantH;
-                sv.requestLayout();
-            }
-        });
+        if (entries.isEmpty()) { toast("这一天没有日记"); return; }
+        DiaryBrowser.show(this::newDialog, date == null ? "日记" : date, entries,
+                index -> showDiaryDetail(id, index, latest.get(index)));
     }
 
     /** 两条日记是否同一篇（删除定位用）。Diary 没重写 equals，只能逐字段比。 */
@@ -1421,10 +1385,10 @@ public class MainActivity extends Activity {
 
     private void diaryCalendar() {
         java.util.Calendar now = java.util.Calendar.getInstance();
-        new android.app.DatePickerDialog(this, (v, y, m, d) ->
+        privacy.protect(new android.app.DatePickerDialog(this, (v, y, m, d) ->
                 viewDiaries(String.format(java.util.Locale.US, "%04d-%02d-%02d", y, m + 1, d)),
                 now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH),
-                now.get(java.util.Calendar.DAY_OF_MONTH)).show();
+                now.get(java.util.Calendar.DAY_OF_MONTH))).show();
     }
 
     private JSONObject styles(String id) {
@@ -1807,7 +1771,7 @@ public class MainActivity extends Activity {
     private void confirmNewChat() {
         newDialog()
                 .setTitle("开始新对话")
-                .setMessage("清空聊天和剧情时间线。保留当前关系、表达偏好、长期记忆和日记。")
+                .setMessage("清空聊天、消息收藏和剧情时间线。保留当前关系、表达偏好、长期记忆和日记。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
@@ -2165,12 +2129,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         saveDraft();
+        privacy.pause();
         super.onPause();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        privacy.save(state);
         appearance.save(state);
         state.putString("documentId", pendingDocumentId);
         state.putInt("documentRequest", pendingDocumentRequest);
@@ -2196,6 +2162,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (privacy.result(request, result)) return;
         if (appearance.result(request, result, data)) return;
         if (request != pendingDocumentRequest) return;
         String id = pendingDocumentId;
@@ -2658,6 +2625,7 @@ public class MainActivity extends Activity {
             appearance.show(this::newDialog, members);
         });
 
+        privacy.addSettings(box, this::newDialog);
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
@@ -2808,7 +2776,9 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return def; }
     }
 
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    private void toast(String s) {
+        if (privacy == null || !privacy.locked()) Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
 
     private void cancelChat() {
         requestGeneration++;
@@ -2830,6 +2800,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        navigator.reset();
         cancelChat();
         cancelDiary(null);
         ui.removeCallbacksAndMessages(null);
@@ -2838,6 +2809,12 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (privacy.back()) return;
+        if (navigator.active()) {
+            navigator.reset();
+            scrollToBottom();
+            return;
+        }
         if (sending) {
             stopReply();
             return;
