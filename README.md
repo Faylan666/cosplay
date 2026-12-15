@@ -9,6 +9,10 @@ cos 和 coss 是两款原生 Android AI 角色扮演聊天应用。你可以为�
 
 两款应用都支持在本机保存多份聊天存档、导入和导出日记，以及切换深色模式。聊天和日记生成时，应用会将所需的对话上下文发给你配置的模型服务。
 
+## 开源协议
+
+本项目采用 [MIT 协议](LICENSE)。
+
 ## 下载和使用
 
 1. 在 [GitHub Releases](https://github.com/Faylan666/cosplay/releases) 下载 `cos.apk` 或 `coss.apk`。两款应用均支持 Android 6.0 及以上版本，可以同时安装。
