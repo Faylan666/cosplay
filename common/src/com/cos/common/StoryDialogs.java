@@ -13,12 +13,24 @@ public final class StoryDialogs {
     private final ChatControls.Dialogs dialogs;
     private final List<JSONObject> log;
     private final Context ctx;
+    private final Collection<String> members;
 
     public StoryDialogs(StoryBook book, ChatControls.Dialogs dialogs, List<JSONObject> log) {
+        this(book, dialogs, log, null);
+    }
+
+    public StoryDialogs(StoryBook book, ChatControls.Dialogs dialogs, List<JSONObject> log,
+                        Collection<String> members) {
+        this.members = members;
         this.book = book;
         this.dialogs = dialogs;
         this.log = log;
         ctx = dialogs.create().getContext();
+    }
+
+    public String memoryTitle() {
+        int count = book.candidates(log, members).size();
+        return count == 0 ? "长期记忆库" : "长期记忆库 · " + count + " 条待确认";
     }
 
     public void open(boolean timeline) {
@@ -26,30 +38,56 @@ public final class StoryDialogs {
         List<String> labels = new ArrayList<>();
         labels.add(timeline ? "＋ 新增节点（最后一个节点参与聊天）" : "＋ 新增记忆（优先使用锁定项，最多 6 条）");
         labels.add("从最近的玩家消息提取");
-        labels.add("预览当前发送内容");
+        labels.add("预览与召回依据");
+        List<JSONObject> pending = timeline ? Collections.emptyList() : book.candidates(log, members);
+        if (!timeline) labels.add("自动提取 · " + pending.size() + " 条待确认");
+        int actions = labels.size();
+        long now = System.currentTimeMillis();
         for (int i = rows.length() - 1; i >= 0; i--) {
             JSONObject item = rows.optJSONObject(i);
             if (item == null) { labels.add("无效记录"); continue; }
             labels.add(timeline ? (i == rows.length() - 1 ? "当前 · " : "") + describe(item).trim().replace("\n", "  ")
-                    : (item.optBoolean("locked") ? "锁定 · " : "") + item.optString("type") + " · " + item.optString("text"));
+                    : (expired(item, now) ? "已过期 · " : "") + (item.optBoolean("locked") ? "锁定 · " : "") + item.optString("type") + " · " + item.optString("text"));
         }
         dialogs.create().setTitle(timeline ? "剧情时间线" : "长期记忆库")
                 .setItems(labels.toArray(new String[0]), (d, i) -> {
                     if (i == 1) { suggest(timeline); return; }
                     if (i == 2) {
-                        String preview = book.context(log, false);
-                        dialogs.create().setTitle("剧情与记忆预览").setMessage(preview.isEmpty() ? "暂无记录" : preview)
+                        String preview = book.context(log, false, true, System.currentTimeMillis());
+                        dialogs.create().setTitle("剧情与记忆预览 · 依据仅本人可见").setMessage(preview.isEmpty() ? "暂无记录" : preview)
                                 .setPositiveButton("返回", (x, w) -> open(timeline)).show();
                         return;
                     }
-                    int index = i == 0 ? -1 : rows.length() + 2 - i;
+                    if (!timeline && i == 3) { review(pending); return; }
+                    int index = i == 0 ? -1 : rows.length() + actions - 1 - i;
                     JSONObject item = index < 0 ? new JSONObject() : rows.optJSONObject(index);
                     if (item != null) edit(timeline, index, item);
                 }).setNegativeButton("关闭", null).show();
     }
 
+    private void review(List<JSONObject> pending) {
+        if (pending.isEmpty()) {
+            dialogs.create().setTitle("暂无待确认的记忆")
+                    .setMessage("在最近 120 条消息中查找玩家提到的生日、偏好和约定等线索。"
+                            + (members == null ? "" : "只检查全员可见的群聊。")
+                            + "只在本机识别，核对并保存后才会作为长期记忆使用。")
+                    .setPositiveButton("返回", (d, w) -> open(false)).show();
+            return;
+        }
+        String[] labels = new String[pending.size()];
+        for (int i = 0; i < labels.length; i++) {
+            JSONObject item = pending.get(i);
+            labels[i] = item.optString("clue") + " · " + item.optString("text");
+        }
+        dialogs.create().setTitle("待确认 · 仅保存你选定的记忆").setItems(labels, (d, index) -> {
+            JSONObject item = pending.get(index);
+            put(item, "text", "玩家原话：" + item.optString("text"));
+            edit(false, -1, item);
+        }).setNegativeButton("返回", (d, w) -> open(false)).show();
+    }
+
     private void suggest(boolean timeline) {
-        List<JSONObject> items = suggestions(log);
+        List<JSONObject> items = MemoryRules.collect(log, members, false, new HashSet<>());
         if (items.isEmpty()) { toast("暂无可提取的短消息"); return; }
         String[] labels = new String[items.size()];
         for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).optString("text");
@@ -73,12 +111,32 @@ public final class StoryDialogs {
         scroll.addView(col);
         Spinner type = new Spinner(ctx);
         CheckBox lock = new CheckBox(ctx);
+        Spinner duration = new Spinner(ctx);
+        long expiry = item.optLong("expiresAt", 0);
+        if (members != null) {
+            TextView warning = new TextView(ctx);
+            warning.setText("保存后由本存档全员共享，含之后加入的成员。");
+            col.addView(warning);
+        }
         if (!timeline) {
+            TextView source = new TextView(ctx);
+            source.setText("来源 · " + MemoryRules.source(item));
+            col.addView(source);
             type.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item, TYPES));
             type.setSelection(Math.max(0, Arrays.asList(TYPES).indexOf(item.optString("type"))));
             col.addView(type);
             lock.setText("锁定并优先使用（取消锁定后可修改或删除）");
             lock.setChecked(item.optBoolean("locked"));
+            String current = expiry <= 0 ? "长期有效" : "维持原期限 · "
+                    + android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", expiry)
+                    + (expiry <= System.currentTimeMillis() ? "（已过期）" : "");
+            String[] options = {current, "保存起 1 天", "保存起 7 天", "保存起 30 天", "改为长期有效"};
+            duration.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item,
+                    expiry > 0 ? options : Arrays.copyOf(options, 4)));
+            TextView note = new TextView(ctx);
+            note.setText("有效期按设备时间计算，过期后保留但不参与聊天。");
+            col.addView(note);
+            col.addView(duration);
             col.addView(lock);
         }
         EditText[] fields = new EditText[timeline ? FIELDS.length : 1];
@@ -93,9 +151,11 @@ public final class StoryDialogs {
             col.addView(field);
         }
         type.setEnabled(!lock.isChecked());
+        duration.setEnabled(!lock.isChecked());
         fields[0].setEnabled(!lock.isChecked());
         lock.setOnCheckedChangeListener((v, checked) -> {
             type.setEnabled(!checked);
+            duration.setEnabled(!checked);
             fields[0].setEnabled(!checked);
         });
         AlertDialog.Builder builder = dialogs.create().setTitle(timeline ? "剧情节点" : "长期记忆")
@@ -118,12 +178,44 @@ public final class StoryDialogs {
                 String text = fields[0].getText().toString().trim();
                 if (text.isEmpty() || book.contains(text, index)) { toast("内容为空或已经存在"); return; }
                 value = memory(type.getSelectedItemPosition(), text, lock.isChecked());
+                for (String key : new String[]{"sourceLine", "clue"}) if (item.has(key)) put(value, key, item.opt(key));
+                int choice = duration.getSelectedItemPosition();
+                int days = choice == 1 ? 1 : choice == 2 ? 7 : choice == 3 ? 30 : 0;
+                long until = choice == 0 ? expiry : days == 0 ? 0 : System.currentTimeMillis() + days * 86400000L;
+                if (until > 0) put(value, "expiresAt", until);
+                List<Integer> conflicts = book.conflicts(text, index);
+                if (!conflicts.isEmpty() && !expired(value, System.currentTimeMillis())) {
+                    confirmConflict(dialog, index, value, conflicts);
+                    return;
+                }
             }
-            try { rows.put(index < 0 ? rows.length() : index, value); }
-            catch (JSONException bad) { toast("保存失败"); return; }
-            book.save();
-            dialog.dismiss();
-            open(timeline);
+            save(dialog, timeline, index, value, Collections.emptyList());
         });
+    }
+
+    private void confirmConflict(AlertDialog editor, int index, JSONObject value, List<Integer> conflicts) {
+        StringBuilder prompt = new StringBuilder("新内容\n").append(value.optString("text")).append("\n\n已有记忆");
+        boolean locked = false;
+        for (int i : conflicts) {
+            JSONObject old = book.memories.optJSONObject(i);
+            locked |= old.optBoolean("locked");
+            prompt.append("\n").append(old.optBoolean("locked") ? "（已锁定）" : "• ").append(old.optString("text"));
+        }
+        if (locked) prompt.append("\n\n含已锁定条目，请先解锁再替换。");
+        AlertDialog.Builder check = dialogs.create().setTitle("可能存在冲突").setMessage(prompt.toString())
+                .setNegativeButton("继续编辑", null)
+                .setNeutralButton("同时保留", (d, w) -> save(editor, false, index, value, Collections.emptyList()));
+        if (!locked) check.setPositiveButton("替换上述旧记忆", (d, w) -> save(editor, false, index, value, conflicts));
+        check.show();
+    }
+
+    private void save(AlertDialog editor, boolean timeline, int index, JSONObject value, List<Integer> remove) {
+        JSONArray rows = timeline ? book.timeline : book.memories;
+        try { rows.put(index < 0 ? rows.length() : index, value); }
+        catch (JSONException bad) { toast("保存失败"); return; }
+        for (int i = remove.size() - 1; i >= 0; i--) rows.remove(remove.get(i));
+        book.save();
+        editor.dismiss();
+        open(timeline);
     }
 }

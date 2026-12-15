@@ -1,13 +1,24 @@
 package com.cos.common;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Replay only the visible turns since the last manual correction. No model calls. */
 public final class RoleState {
     public static final String[] LENGTHS = {"随人设", "精简（一两句）", "展开（两到四句）"};
+    public static final String[] SPEEDS = {"自然", "慢热", "敏锐"};
+    private static final Pattern PRESSURE = Pattern.compile("你必须听我的|我不准你走|你没有选择|我不管你愿不愿意");
+    private static final Pattern SPACE = Pattern.compile("我尊重你的选择|我不会勉强你|你可以拒绝|等你准备好了再说");
+    private static final Pattern PLAN = Pattern.compile("我们一起|咱们一起|我们分工|咱们分工|我来负责");
+    private static final Pattern AGREE = Pattern.compile("那就这么定了|我同意|我来配合|我们一起吧|按你说的办|好[，, ]*一起");
+    private static final Pattern DISAGREE = Pattern.compile("我不同意|我反对|别替我做决定|我不赞成");
     private static final Pattern HURT = Pattern.compile("我骗了你|我故意骗你|我撒谎了|我又失约|我失约了|我背叛了你|我讨厌你|我不信任你|我不相信你|别再来找我");
     private static final Pattern SORRY = Pattern.compile("我错了|对不起|我道歉|我很抱歉|是我的错");
     private static final Pattern PEACE = Pattern.compile("我们和好吧|咱们和好吧|我原谅你了|我们和好了");
@@ -29,7 +40,11 @@ public final class RoleState {
         return false;
     }
 
-    public int trust, closeness;
+    public int trust, closeness, safety, rapport, speed;
+    public boolean hideScores;
+    private int cooling;
+    private final Deque<String> events = new ArrayDeque<>();
+    private int lastPlan = -10, lastSpace = -10, lastPressure = -10;
     public String mood, conflict, impression, avoid;
     public boolean locked, enabled;
     public int length;
@@ -51,6 +66,17 @@ public final class RoleState {
     private RoleState(JSONObject base) {
         trust = bounded(base.optInt("trust", 50));
         closeness = bounded(base.optInt("closeness", 50));
+        safety = bounded(base.optInt("safety", 50));
+        rapport = bounded(base.optInt("rapport", 50));
+        speed = base.optInt("speed");
+        if (speed < 0 || speed >= SPEEDS.length) speed = 0;
+        hideScores = base.optBoolean("hideScores");
+        cooling = Math.min(5, Math.max(0, base.optInt("cooling")));
+        JSONArray history = base.optJSONArray("events");
+        if (history != null) for (int i = Math.max(0, history.length() - 8); i < history.length(); i++) {
+            String event = history.optString(i);
+            if (!event.isEmpty()) events.addLast(DiaryMemory.excerpt(event, 160));
+        }
         mood = base.optString("mood", "");
         conflict = base.optString("conflict", "");
         impression = base.optString("impression", "");
@@ -64,14 +90,33 @@ public final class RoleState {
     /** Carry the selected history forward, with the replay cursor relative to the new chat. */
     public static JSONObject newChat(JSONObject base, List<JSONObject> log, String name, boolean group) {
         RoleState state = evaluate(base, log, name, group, false);
-        state.turns = 0;
+        state.startOver();
         return state.snapshot();
+    }
+
+    void startOver() {
+        turns = 0;
+        events.clear();
+    }
+
+    public String history() {
+        StringBuilder text = new StringBuilder();
+        for (String event : events) text.append(event).append("\n");
+        return text.toString().trim();
+    }
+
+    private void record(String summary) {
+        if (events.size() >= 8) events.removeFirst();
+        events.addLast("第" + turns + "轮 · " + summary);
     }
 
     public JSONObject snapshot() {
         JSONObject o = new JSONObject();
         try {
             return o.put("trust", bounded(trust)).put("closeness", bounded(closeness))
+                    .put("safety", bounded(safety)).put("rapport", bounded(rapport))
+                    .put("speed", speed).put("hideScores", hideScores).put("cooling", cooling)
+                    .put("events", new JSONArray(events))
                     .put("mood", mood).put("conflict", conflict).put("impression", impression)
                     .put("locked", locked).put("enabled", enabled).put("after", turns)
                     .put("avoid", avoid).put("length", length);
@@ -79,13 +124,22 @@ public final class RoleState {
     }
 
     // Changing only the writing style must not freeze the current candidate into the relationship.
+    static final String[] FIELDS = {"trust", "closeness", "safety", "rapport", "mood", "conflict", "impression", "locked", "enabled", "speed"};
+
+    static boolean adjusted(JSONObject now, JSONObject before) {
+        for (String key : FIELDS)
+            if (!now.optString(key).equals(before.optString(key))) return true;
+        return false;
+    }
+
     public JSONObject changes(JSONObject base, JSONObject before) {
-        JSONObject now = snapshot();
-        for (String key : new String[]{"trust", "closeness", "mood", "conflict", "impression", "locked", "enabled"}) {
-            if (!now.optString(key).equals(before.optString(key))) return now;
+        if (adjusted(snapshot(), before)) {
+            if (!mood.equals(before.optString("mood"))) cooling = 0;
+            record("手动调整关系或反应设置");
+            return snapshot();
         }
         try {
-            return read(base.toString()).put("length", length).put("avoid", avoid);
+            return read(base.toString()).put("hideScores", hideScores).put("length", length).put("avoid", avoid);
         } catch (org.json.JSONException e) { throw new IllegalStateException(e); }
     }
 
@@ -104,31 +158,74 @@ public final class RoleState {
         return clear.toString();
     }
 
+    static String exchangeKind(String first, String second) {
+        String a = speech(first), b = speech(second);
+        if (DISAGREE.matcher(b).find()) return "表达分歧";
+        if (REFUSE.matcher(b).find()) return "仍有顾虑";
+        if (PLAN.matcher(a).find() && AGREE.matcher(b).find()) return "约定合作";
+        if (SORRY.matcher(a).find() && ACCEPT.matcher(b).find()) return "接受道歉";
+        if (THANKS.matcher(b).find() || THANKS.matcher(a).find()) return "表达感谢";
+        if (CARE.matcher(a).find() || CARE.matcher(b).find()) return "表达支持或好感";
+        return "对话";
+    }
+
+    private int step(int points) {
+        if (speed == 1) return Math.max(1, points / 2);
+        if (speed == 2) return points + (points + 1) / 2;
+        return points;
+    }
+
+    // Cool only on completed, addressed turns. Time offline and other members' chats do not count.
     private void settle() {
-        if (!mood.isEmpty() && !reason.isEmpty()) mood = conflict.isEmpty() ? "平静" : "谨慎";
+        if (cooling == 0) return;
+        cooling--;
+        if (cooling == 1 && !mood.isEmpty()) mood += "（渐缓）";
+        if (cooling > 0) return;
+        mood = conflict.isEmpty() ? "平静" : "谨慎";
+        reason = "连续交谈后情绪回落";
+        record(reason + " · " + mood);
+    }
+
+    private static String delta(String label, int from, int to) {
+        return from == to ? "" : "  " + label + (to > from ? "↑" : "↓");
     }
 
     private void apply(String user, String reply) {
         interactions++;
-        if (!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤")
-                && !possibleCue(reply, "谅和气信歉开心兴望")) {
+        if (!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤必准选管尊勉拒等起工负责")
+                && !possibleCue(reply, "谅和气信歉开心兴望同反决定赞配起办")) {
             settle();
             return;
         }
         String text = speech(user);
         String answer = speech(reply);
+        int oldTrust = trust, oldCloseness = closeness, oldSafety = safety, oldRapport = rapport;
+        String previous = reason;
+        reason = "";
         Matcher hurt = HURT.matcher(text);
         if (hurt.find()) {
             // Repeating the same admission during one dispute is not a new incident.
             if (conflict.isEmpty() || !hurt.group().equals(lastHurtCue) || interactions - lastHurt > 3) {
-                trust -= 8;
-                closeness -= 4;
+                trust -= step(8);
+                closeness -= step(4);
+                safety -= step(4);
             }
             lastHurtCue = hurt.group();
             lastHurt = interactions;
             if (conflict.isEmpty()) conflict = "信任或相处方式出现分歧，尚未解决";
             mood = "受伤、谨慎";
             reason = "玩家表达疏远或承认失信";
+        } else if (PRESSURE.matcher(text).find()) {
+            if (interactions - lastPressure > 3) safety -= step(6);
+            lastPressure = interactions;
+            if (conflict.isEmpty()) conflict = "个人选择没有得到尊重";
+            mood = "戒备";
+            reason = "玩家施加压力";
+        } else if (SPACE.matcher(text).find()) {
+            if (interactions - lastSpace > 3) safety += step(3);
+            lastSpace = interactions;
+            mood = conflict.isEmpty() ? "安心" : "放松了一些，仍有顾虑";
+            reason = "玩家明确尊重选择";
         } else if (!conflict.isEmpty() && (SORRY.matcher(text).find() || PEACE.matcher(text).find())) {
             mood = "有所缓和，仍有顾虑";
             reason = "玩家表达歉意或和解意愿";
@@ -139,19 +236,27 @@ public final class RoleState {
             // Politeness can warm a conversation without establishing trust or settling disputes.
             if (conflict.isEmpty() && interactions - lastCare > 3) {
                 if (CARE.matcher(text).find()) {
-                    trust += 2;
-                    closeness += 2;
+                    trust += step(2);
+                    closeness += step(2);
                 } else if (closeness < 55) {
-                    closeness++;
+                    closeness = Math.min(55, closeness + step(1));
                 }
             }
             lastCare = interactions;
             mood = conflict.isEmpty() ? "温暖" : "有些触动，仍有顾虑";
             if (impression.isEmpty()) impression = "表达过感谢、支持或好感";
             reason = "玩家表达感谢、支持或好感";
-        } else {
-            settle();
         }
+        if (PLAN.matcher(text).find()) {
+            boolean opposed = DISAGREE.matcher(answer).find();
+            if (opposed || AGREE.matcher(answer).find()) {
+                if (interactions - lastPlan > 3) rapport += (opposed ? -1 : 1) * step(2);
+                lastPlan = interactions;
+                if (reason.isEmpty()) mood = opposed ? "有分歧" : "合拍";
+                reason += (reason.isEmpty() ? "" : "，") + (opposed ? "角色反对提议" : "双方约定合作");
+            }
+        }
+        String cause = reason;
         if (REFUSE.matcher(answer).find()) {
             if (conflict.isEmpty()) conflict = "角色明确表示尚未释怀";
             mood = "仍有芥蒂";
@@ -159,7 +264,7 @@ public final class RoleState {
         } else if (!conflict.isEmpty() && ACCEPT.matcher(answer).find()) {
             conflict = "";
             mood = "释然";
-            trust += 3;
+            trust += step(3);
             reason = "角色明确接受和解";
         } else if (answer.contains("我很开心") || answer.contains("我很高兴")) {
             mood = "开心";
@@ -168,8 +273,19 @@ public final class RoleState {
             mood = "不快";
             reason = "角色表达不满";
         }
+        if (reason.isEmpty()) {
+            reason = previous;
+            settle();
+            return;
+        }
+        if (!cause.isEmpty() && !cause.equals(reason)) reason = cause + "，" + reason;
         trust = bounded(trust);
         closeness = bounded(closeness);
+        safety = bounded(safety);
+        rapport = bounded(rapport);
+        cooling = speed == 1 ? 5 : speed == 2 ? 2 : 3;
+        record(reason + delta("信任", oldTrust, trust) + delta("亲近", oldCloseness, closeness)
+                + delta("安心", oldSafety, safety) + delta("默契", oldRapport, rapport) + " · " + mood);
     }
 
     public static int turnCount(List<JSONObject> log) {
@@ -185,42 +301,68 @@ public final class RoleState {
     // In group mode only participants who actually replied inherit the interaction.
     // A pending turn is left to the model, so failed requests never change a relationship.
     public static RoleState evaluate(JSONObject base, List<JSONObject> log, String name, boolean group, boolean alternate) {
+        return evaluate(base, log, name, group, alternate, "");
+    }
+
+    static RoleState evaluate(JSONObject base, List<JSONObject> log, String name, boolean group,
+                              boolean alternate, String uid) {
         RoleState state = new RoleState(base);
         int after = Math.max(0, base.optInt("after"));
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
         String user = "";
-        String first = "", addressed = "";
+        int addressLength = 0;
+        boolean seen = false, first = false, addressed = false;
         StringBuilder replies = new StringBuilder();
+        Set<String> speakers = new HashSet<>();
+        JSONObject previous = null;
         for (int i = 0; i <= end; i++) {
             JSONObject line = i < end ? log.get(i) : null;
             if (line == null || isUser(line)) {
                 if (state.enabled && !state.locked && state.turns > after && replies.length() > 0) {
-                    boolean direct = !group || (!addressed.isEmpty() ? name.equals(addressed)
-                            : !user.trim().startsWith("@") && (name.equals(first) || user.contains("你们") || user.contains("大家")));
+                    boolean direct = !group || (addressLength > 0 ? addressed
+                            : !user.trim().startsWith("@") && (first || user.contains("你们") || user.contains("大家")));
                     if (direct) state.apply(user, replies.toString());
                 }
                 if (line == null) break;
                 state.turns++;
                 user = ChatApi.string(line, "content").trim();
-                first = addressed = "";
+                seen = first = addressed = false;
+                addressLength = 0;
                 replies.setLength(0);
-            } else if (state.enabled && !state.locked && state.turns > after && !"narrator".equals(line.optString("who"))) {
-                String speaker = ChatApi.string(line, "name");
-                if (first.isEmpty()) first = speaker;
-                if (group && speaker.length() > addressed.length() && (user.contains("@" + speaker)
-                        || user.startsWith(speaker + "，") || user.startsWith(speaker + ","))) addressed = speaker;
-                if (speaker.equals(name) || (!group && speaker.isEmpty())) {
-                    if (replies.length() < 800) {
-                        String content = ChatApi.string(line, "content");
-                        replies.append(content, 0, Math.min(800, content.length())).append('\n');
+                previous = null;
+                if (group && state.enabled && !state.locked && state.turns > after) {
+                    speakers.clear();
+                    for (int j = i + 1; j < end; j++) {
+                        JSONObject next = log.get(j);
+                        if (isUser(next)) break;
+                        if (!"narrator".equals(next.optString("who"))) speakers.add(next.optString("name"));
                     }
                 }
+            } else if (state.enabled && !state.locked && state.turns > after && !"narrator".equals(line.optString("who"))) {
+                String speaker = ChatApi.string(line, "name");
+                boolean matches = !uid.isEmpty() && line.has("speakerId")
+                        ? uid.equals(line.optString("speakerId")) : speaker.equals(name) || (!group && speaker.isEmpty());
+                if (!seen) {
+                    first = matches;
+                    seen = true;
+                }
+                if (group && speaker.length() > addressLength && (user.contains("@" + speaker)
+                        || user.startsWith(speaker + "，") || user.startsWith(speaker + ","))) {
+                    addressed = matches;
+                    addressLength = speaker.length();
+                }
+                if (matches && replies.length() < 800
+                        && (!group || speakers.size() < 2 || !GroupRelations.memberReply(line, previous, speakers))) {
+                    String content = ChatApi.string(line, "content");
+                    replies.append(content, 0, Math.min(800, content.length())).append('\n');
+                }
+                previous = line;
             }
         }
         return state;
     }
 
-    private static String level(int score) {
+    static String level(int score) {
         if (score < 30) return "低";
         if (score < 50) return "有所保留";
         if (score == 50) return "按原本人设";
@@ -229,9 +371,11 @@ public final class RoleState {
 
     public String prompt(String name) {
         StringBuilder out = new StringBuilder();
-        if (enabled && (trust != 50 || closeness != 50 || !mood.isEmpty() || !conflict.isEmpty() || !impression.isEmpty())) {
+        if (enabled && (trust != 50 || closeness != 50 || safety != 50 || rapport != 50 || !mood.isEmpty() || !conflict.isEmpty() || !impression.isEmpty())) {
             out.append("\n【").append(name).append("对玩家的态度参考】信任：").append(level(trust))
                     .append("，亲近：").append(level(closeness));
+            if (safety != 50) out.append("，相处安全感：").append(level(safety));
+            if (rapport != 50) out.append("，合作默契：").append(level(rapport));
             if (!mood.isEmpty()) out.append("，情绪：").append(DiaryMemory.excerpt(mood, 40));
             if (!conflict.isEmpty()) out.append("，未解决：").append(DiaryMemory.excerpt(conflict, 120));
             if (!impression.isEmpty()) out.append("，印象：").append(DiaryMemory.excerpt(impression, 120));

@@ -1,0 +1,69 @@
+package com.cos.common;
+
+import org.json.*;
+import java.util.*;
+
+/** Visible messages only. All positions refer to the original log, even in private chats. */
+public final class DiaryBatch {
+    public static final int MAX_MESSAGES = 20, MAX_CALLS = 5;
+    public final int end;
+    public final JSONArray transcript = new JSONArray(), sources = new JSONArray();
+
+    private DiaryBatch(List<JSONObject> rows, List<Integer> indices, String author, boolean group)
+            throws JSONException {
+        end = indices.get(indices.size() - 1) + 1;
+        // Keep separate source ranges across holes. No hidden content or digest enters this diary.
+        for (int i = 0; i < indices.size();) {
+            int from = indices.get(i++), to = from + 1;
+            while (i < indices.size() && indices.get(i) == to) { i++; to++; }
+            sources.put(DiarySource.capture(rows, from, to).getJSONObject(0));
+            JSONArray part = DiarySource.transcript(rows, from, to, author, group);
+            for (int j = 0; j < part.length(); j++) transcript.put(part.get(j));
+        }
+    }
+
+    private static boolean include(JSONObject row, Set<String> viewers, String uid) {
+        if (uid != null && ("narrator".equals(DiarySource.speakerRole(row))
+                || !SceneAccess.visible(row, viewers, uid))) return false;
+        return !ChatApi.string(row, "content").trim().isEmpty();
+    }
+
+    public static int pending(List<JSONObject> rows, int anchor, String uid) {
+        Set<String> viewers = Collections.singleton(uid);
+        int count = 0;
+        for (int i = DiarySource.start(anchor, rows.size()); i < rows.size(); i++)
+            if (include(rows.get(i), viewers, uid)) count++;
+        return count;
+    }
+
+    public static List<DiaryBatch> plan(List<JSONObject> rows, int anchor, int cutoff,
+            int span, String author, String uid, int calls) throws JSONException {
+        int limit = Math.max(1, Math.min(MAX_MESSAGES, span));
+        int stop = Math.max(0, Math.min(cutoff, rows.size()));
+        // A frozen cutoff may predate an otherwise valid saved cursor.
+        int cursor = DiarySource.start(anchor, rows.size());
+        Set<String> viewers = Collections.singleton(uid);
+        List<DiaryBatch> batches = new ArrayList<>();
+        while (cursor < stop && batches.size() < Math.min(MAX_CALLS, calls)) {
+            List<Integer> indices = new ArrayList<>();
+            int turn = 0;
+            for (int i = cursor; i < stop; i++) {
+                JSONObject row = rows.get(i);
+                if (!include(row, viewers, uid)) continue;
+                boolean player = "user".equals(DiarySource.speakerRole(row));
+                if (indices.size() == limit) {
+                    // Keep the last exchange together unless it alone exceeds the limit.
+                    if (!player && turn > 0) indices.subList(turn, indices.size()).clear();
+                    break;
+                }
+                if (player) turn = indices.size();
+                indices.add(i);
+            }
+            if (indices.isEmpty()) break;
+            DiaryBatch next = new DiaryBatch(rows, indices, author, uid != null);
+            batches.add(next);
+            cursor = next.end;
+        }
+        return batches;
+    }
+}

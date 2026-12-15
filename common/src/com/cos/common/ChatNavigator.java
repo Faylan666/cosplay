@@ -22,17 +22,33 @@ import java.util.List;
 
 /** Find the exact bound message even with duplicate text, avatar wrappers and private labels. */
 public final class ChatNavigator {
+    private static final int PAGE = 60;
+    public interface RenderPage { void draw(int from, int end); }
+    public interface Save { void changed(JSONObject message) throws JSONException; }
+    public interface Busy { boolean sending(); }
+
+    private final LinearLayout container;
+    private final RenderPage render;
+    private final Busy busy;
+    private final int accent;
+    private int first;
+    private boolean atEnd, bottomPending;
     private final ChatControls.Dialogs dialogs;
     private final List<JSONObject> messages;
-    private final Runnable save;
+    private final Save save;
     private final ScrollView scroll;
     private final LinearLayout actions;
     private AlertDialog results;
     private TextView highlighted;
     private CharSequence original;
 
-    public ChatNavigator(ChatControls.Dialogs dialogs, List<JSONObject> messages, Runnable save,
-                         ScrollView scroll, LinearLayout inputBar, TextView title, int color, Runnable latest) {
+    public ChatNavigator(ChatControls.Dialogs dialogs, List<JSONObject> messages, Save save,
+                         ScrollView scroll, LinearLayout inputBar, TextView title, int color,
+                         LinearLayout container, RenderPage render, Busy busy) {
+        this.container = container;
+        this.render = render;
+        this.busy = busy;
+        this.accent = color;
         this.dialogs = dialogs;
         this.messages = messages;
         this.save = save;
@@ -49,7 +65,7 @@ public final class ChatNavigator {
         LinearLayout root = (LinearLayout) inputBar.getParent();
         root.addView(actions, root.indexOfChild(inputBar), new LinearLayout.LayoutParams(-1, -2));
         action("返回结果", color, () -> { if (results != null) results.show(); });
-        action("回到最新", color, () -> { reset(); latest.run(); });
+        action("回到最新", color, this::latest);
     }
 
     private int dp(int n) {
@@ -66,10 +82,99 @@ public final class ChatNavigator {
         actions.addView(link, new LinearLayout.LayoutParams(0, dp(44), 1f));
     }
 
-    public void search(String player, String main, boolean group, boolean favoritesOnly) {
+    // Keep the original message objects in the archive. Only materialize one window of views.
+    public void showLatestPage() {
+        showPage(messages.size() - PAGE);
+        scrollToBottom();
+    }
+
+    public void latest() {
         reset();
+        if (!atEnd) showLatestPage();
+        else scrollToBottom();
+    }
+
+    // Small appends stay cheap. Periodically trim the oldest views, even on very long sessions.
+    public boolean needsRefresh(int extra) {
+        return !atEnd || messages.size() - first + extra > PAGE + PAGE / 2;
+    }
+
+    private void showPage(int requested) {
+        clearHighlight();
+        first = Math.max(0, Math.min(requested, messages.size() - PAGE));
+        int end = Math.min(messages.size(), first + PAGE);
+        atEnd = end == messages.size();
+        container.removeAllViews();
+        if (first > 0) pageLink("查看更早消息", first, -PAGE / 2);
+        render.draw(first, end);
+        if (!atEnd) pageLink("查看后续消息", end - 1, PAGE / 2);
+    }
+
+    private void pageLink(String label, int edge, int shift) {
+        TextView link = new TextView(container.getContext());
+        link.setText(label);
+        link.setTextColor(accent);
+        link.setGravity(Gravity.CENTER);
+        link.setOnClickListener(v -> {
+            if (busy.sending()) {
+                Toast.makeText(v.getContext(), "请等回复结束再翻页", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            // Retain half the previous page and keep its shared edge at the same screen Y.
+            JSONObject anchor = messages.get(edge);
+            View before = scroll.findViewWithTag(anchor);
+            int offset = before == null ? 0 : top(before) - scroll.getScrollY();
+            showPage(first + shift);
+            showActions();
+            View after = scroll.findViewWithTag(anchor);
+            if (after != null) beforeDraw(() -> {
+                if (active() && after.isAttachedToWindow()) scroll.scrollTo(0, top(after) - offset);
+            });
+        });
+        container.addView(link, -1, dp(48));
+    }
+
+    private int top(View target) {
+        Rect rect = new Rect();
+        target.getDrawingRect(rect);
+        scroll.offsetDescendantRectToMyCoords(target, rect);
+        return rect.top;
+    }
+
+    private void beforeDraw(Runnable task) {
+        scroll.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                scroll.getViewTreeObserver().removeOnPreDrawListener(this);
+                task.run();
+                return true;
+            }
+        });
+        scroll.invalidate();
+    }
+
+    public void scrollToBottom() {
+        if (bottomPending) return;
+        bottomPending = true;
+        beforeDraw(() -> {
+            bottomPending = false;
+            if (!active()) scroll.scrollTo(0, Math.max(0, container.getHeight() - scroll.getHeight()));
+        });
+    }
+
+    private void showActions() {
+        actions.getChildAt(0).setVisibility(results == null ? View.GONE : View.VISIBLE);
+        actions.setVisibility(View.VISIBLE);
+    }
+
+    public void search(String player, String main, boolean group, boolean favoritesOnly) {
+        boolean browsing = active();
+        reset();
+        if (browsing) showActions();
         results = ChatSearch.show(dialogs, messages, player, main, group, favoritesOnly, this::jump);
     }
+
+    private ReplyReview review;
+    public void setReview(ReplyReview review) { this.review = review; }
 
     public void bind(View row, JSONObject message, Runnable branch, ChatControls.Edit edit) {
         while (row instanceof ViewGroup) {
@@ -79,7 +184,7 @@ public final class ChatNavigator {
         TextView body = (TextView) row;
         body.setTag(message);
         marker(body, message);
-        ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit);
+        ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit, review);
     }
 
     private void marker(TextView body, JSONObject message) {
@@ -99,19 +204,29 @@ public final class ChatNavigator {
         try {
             if (mark) message.put("favorite", true);
             else message.remove("favorite");
-            save.run();
+            save.changed(message);
             marker(body, message);
             Toast.makeText(body.getContext(), mark ? "已收藏，长按聊天标题查看" : "已取消收藏",
                     Toast.LENGTH_SHORT).show();
-        } catch (JSONException invalid) {
-            Toast.makeText(body.getContext(), "收藏失败", Toast.LENGTH_SHORT).show();
+        } catch (JSONException | RuntimeException invalid) {
+            try {
+                if (mark) message.remove("favorite");
+                else message.put("favorite", true);
+            } catch (JSONException ignored) {}
+            Toast.makeText(body.getContext(), "收藏失败，请检查可用空间", Toast.LENGTH_SHORT).show();
         }
     }
 
     private void jump(JSONObject message, int offset, int length) {
         clearHighlight();
+        if (results == null) return;
+        if (scroll.findViewWithTag(message) == null) {
+            int index = messages.indexOf(message);
+            if (index < 0) return;
+            showPage(index - PAGE / 2);
+        }
         TextView target = scroll.findViewWithTag(message);
-        if (target == null || results == null) return;
+        if (target == null) return;
         highlighted = target;
         original = target.getText();
         SpannableString copy = new SpannableString(original);
@@ -119,20 +234,13 @@ public final class ChatNavigator {
         int end = length == 0 ? copy.length() : Math.min(start + length, copy.length());
         if (end > start) copy.setSpan(new BackgroundColorSpan(0x72FFBD32), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         target.setText(copy);
-        actions.setVisibility(View.VISIBLE);
+        showActions();
         // Wait for the keyboard and the result controls to resize the viewport.
-        scroll.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-            @Override public boolean onPreDraw() {
-                scroll.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (highlighted != target || target.getLayout() == null) return true;
-                Rect rect = new Rect();
-                target.getDrawingRect(rect);
-                scroll.offsetDescendantRectToMyCoords(target, rect);
-                Layout layout = target.getLayout();
-                int top = rect.top + target.getTotalPaddingTop() + layout.getLineTop(layout.getLineForOffset(start));
-                scroll.scrollTo(0, top - scroll.getHeight() / 3);
-                return true;
-            }
+        beforeDraw(() -> {
+            if (highlighted != target || target.getLayout() == null) return;
+            Layout layout = target.getLayout();
+            int line = layout.getLineTop(layout.getLineForOffset(start));
+            scroll.scrollTo(0, top(target) + target.getTotalPaddingTop() + line - scroll.getHeight() / 3);
         });
     }
 
@@ -142,7 +250,7 @@ public final class ChatNavigator {
         original = null;
     }
 
-    public boolean active() { return highlighted != null; }
+    public boolean active() { return actions.getVisibility() == View.VISIBLE; }
 
     public void reset() {
         clearHighlight();

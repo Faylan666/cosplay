@@ -1,0 +1,220 @@
+package com.cos.common;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.DatabaseUtils;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.database.sqlite.SQLiteStatement;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.util.List;
+import java.util.UUID;
+
+/** Short chats retain the old format. Long chats switch only after a recovery snapshot
+ * and a verified database write. The preference is the commit point for migration. */
+public final class ChatStore {
+    public interface Migration { void afterBackup(String id, String raw, Runnable worker); }
+    private static final int THRESHOLD = 120;
+    private static final String PREFIX = "@chat-v1/";
+    private static final int PART = 65536; // Keep even giant messages below CursorWindow limits.
+    private final SharedPreferences prefs;
+    private final String prefix;
+    private final Migration migration;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Database database;
+    private String failed, retryFull;
+
+    // UI and pending backup jobs may outlive different Activity instances.
+    private static Context owner;
+    private static Database shared;
+    private static synchronized Database databaseFor(Context app) {
+        if (owner != app) {
+            owner = app;
+            shared = new Database(app);
+        }
+        return shared;
+    }
+
+    private static final class Database extends SQLiteOpenHelper {
+        Database(Context context) { super(context, "chat.db", null, 1); }
+        @Override public void onCreate(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE lines (chat TEXT, seq INTEGER, part INTEGER, data TEXT NOT NULL,"
+                    + " PRIMARY KEY(chat,seq,part))");
+        }
+        @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
+            throw new IllegalStateException("不支持的聊天数据库版本");
+        }
+    }
+
+    public ChatStore(Context context, SharedPreferences prefs, String prefix, Migration migration) {
+        this.prefs = prefs;
+        this.prefix = prefix;
+        this.migration = migration;
+        database = databaseFor(context.getApplicationContext());
+    }
+
+    public JSONArray read(String id) throws JSONException {
+        String raw = prefs.getString(prefix + id, "");
+        if (raw.startsWith(PREFIX)) return rows(raw);
+        return raw.isEmpty() ? new JSONArray() : new JSONArray(raw);
+    }
+
+    public int count(String id) throws JSONException {
+        String raw = prefs.getString(prefix + id, "");
+        if (!raw.startsWith(PREFIX)) return raw.isEmpty() ? 0 : new JSONArray(raw).length();
+        return (int)DatabaseUtils.longForQuery(database.getReadableDatabase(),
+                "SELECT COUNT(*) FROM lines WHERE chat=? AND part=0", new String[]{raw});
+    }
+
+    // Loading is explicit, so a broken database can never silently turn into an empty save.
+    public void load(String id, List<JSONObject> log) throws JSONException {
+        failed = id;
+        log.clear();
+        JSONArray rows = read(id);
+        for (int i = 0; i < rows.length(); i++) log.add(rows.getJSONObject(i));
+        failed = null;
+        retryFull = null;
+        if (log.size() >= THRESHOLD) schedule(id, prefs.getString(prefix + id, ""));
+    }
+
+    private void schedule(String id, String raw) {
+        if (raw.isEmpty() || raw.startsWith(PREFIX)) return;
+        String key = prefix + id;
+        migration.afterBackup(id, raw, () -> {
+            if (!raw.equals(prefs.getString(key, null))) return;
+            String token = PREFIX + UUID.randomUUID();
+            try {
+                JSONArray source = new JSONArray(raw);
+                replace(token, 0, source.length(), source::getJSONObject, true);
+                JSONArray check = rows(token);
+                if (check.length() != source.length()) throw new JSONException("消息数量不符");
+                for (int i = 0; i < check.length(); i++)
+                    if (!source.getJSONObject(i).toString().equals(check.getJSONObject(i).toString()))
+                        throw new JSONException("聊天迁移校验失败");
+                main.post(() -> {
+                    // Saves, deletes and publication are serialized on the UI thread.
+                    if (raw.equals(prefs.getString(key, null))) prefs.edit().putString(key, token).apply();
+                    else discard(token);
+                });
+            } catch (RuntimeException | JSONException | OutOfMemoryError | StackOverflowError unavailable) {
+                // Original JSON is still authoritative. Retry on the next load or save.
+                discard(token);
+            }
+        });
+    }
+
+    public boolean unreadable(String id) { return id.equals(failed); }
+
+    /** A favorite or text edit does not change positions or other messages. */
+    public void update(String id, List<JSONObject> messages, JSONObject message) throws JSONException {
+        int index = messages.indexOf(message);
+        if (index < 0 || unreadable(id)) throw new JSONException("原消息已变化");
+        String token = prefs.getString(prefix + id, "");
+        if (!token.startsWith(PREFIX) || id.equals(retryFull)) {
+            save(id, messages, false);
+            return;
+        }
+        replace(token, index, index + 1, messages::get, false);
+    }
+
+    public void save(String id, List<JSONObject> messages, boolean tail) throws JSONException {
+        if (id.equals(failed)) throw new JSONException("原聊天未能读取，已阻止覆盖");
+        String key = prefix + id;
+        String raw = prefs.getString(key, "");
+        if (raw.startsWith(PREFIX) && !messages.isEmpty()) {
+            int from = 0;
+            if (tail && !id.equals(retryFull)) {
+                // Sending the next message also removes variants from the previous player turn.
+                int players = 0;
+                for (int i = messages.size() - 1; i >= 0; i--) {
+                    JSONObject line = messages.get(i);
+                    if ("user".equals(line.optString("who", line.optString("role"))) && ++players == 2) {
+                        from = i;
+                        break;
+                    }
+                }
+            }
+            // On failure the transaction rolls back, but the in-memory list can keep growing.
+            // Repair all skipped turns and earlier edits before resuming incremental writes.
+            retryFull = id;
+            replace(raw, from, messages.size(), messages::get, true);
+            retryFull = null;
+            return;
+        }
+        String json = new JSONArray(messages).toString();
+        if (json == null) throw new JSONException("聊天记录无效");
+        if (raw.startsWith(PREFIX)) clear(id, prefs.edit().putString(key, json));
+        else prefs.edit().putString(key, json).apply();
+        if (messages.size() >= THRESHOLD) schedule(id, json);
+    }
+
+    /** The same editor also carries archive metadata, diary cursors and relation changes. */
+    public void clear(String id, SharedPreferences.Editor edit) {
+        String previous = prefs.getString(prefix + id, "");
+        if (!previous.startsWith(PREFIX)) edit.apply();
+        else if (edit.commit()) discard(previous);
+        if (id.equals(failed)) failed = null;
+        if (id.equals(retryFull)) retryFull = null;
+    }
+
+    private void discard(String token) {
+        try { database.getWritableDatabase().delete("lines", "chat=?", new String[]{token}); }
+        catch (RuntimeException ignored) { /* Never erase the authoritative preference. */ }
+    }
+
+    private interface Source { JSONObject at(int index) throws JSONException; }
+
+    private void replace(String token, int from, int end, Source items, boolean throughEnd) throws JSONException {
+        SQLiteDatabase db = database.getWritableDatabase();
+        db.beginTransaction();
+        try (SQLiteStatement add = db.compileStatement("INSERT INTO lines(chat,seq,part,data) VALUES(?,?,?,?)")) {
+            int removed = db.delete("lines", throughEnd ? "chat=? AND seq>=?" : "chat=? AND seq=?",
+                    new String[]{token, String.valueOf(from)});
+            if (!throughEnd && removed == 0) throw new JSONException("原消息不存在");
+            add.bindString(1, token);
+            for (int i = from; i < end; i++) {
+                String json = items.at(i).toString();
+                if (json == null) throw new JSONException("消息格式无效");
+                add.bindLong(2, i);
+                for (int pos = 0, part = 0; pos < json.length(); part++) {
+                    int next = Math.min(json.length(), pos + PART);
+                    if (next < json.length() && Character.isLowSurrogate(json.charAt(next))) next--;
+                    add.bindLong(3, part);
+                    add.bindString(4, json.substring(pos, next));
+                    add.executeInsert();
+                    pos = next;
+                }
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private JSONArray rows(String token) throws JSONException {
+        JSONArray result = new JSONArray();
+        StringBuilder text = new StringBuilder();
+        int part = 0;
+        try (Cursor cur = database.getReadableDatabase().rawQuery(
+                "SELECT seq,part,data FROM lines WHERE chat=? ORDER BY seq,part", new String[]{token})) {
+            while (cur.moveToNext()) {
+                if (cur.getInt(1) == 0 && text.length() > 0) {
+                    result.put(new JSONObject(text.toString()));
+                    text.setLength(0);
+                    part = 0;
+                }
+                if (cur.getInt(0) != result.length() || cur.getInt(1) != part++)
+                    throw new JSONException("聊天记录不连续");
+                text.append(cur.getString(2));
+            }
+        }
+        if (text.length() == 0) throw new JSONException("聊天数据库没有对应记录");
+        return result.put(new JSONObject(text.toString()));
+    }
+}

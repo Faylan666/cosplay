@@ -16,11 +16,16 @@ public final class ArchiveBackup {
 
     public static JSONObject capture(String app, JSONObject archive, SharedPreferences prefs, String id)
             throws JSONException {
+        return capture(app, archive, prefs, id, null);
+    }
+
+    public static JSONObject capture(String app, JSONObject archive, SharedPreferences prefs, String id,
+                                     ChatStore store) throws JSONException {
         boolean group = "coss".equals(app);
         JSONObject file = new JSONObject()
                 .put("format", FORMAT).put("version", VERSION).put("app", app)
                 .put("name", ChatApi.string(archive, "name"))
-                .put("messages", storedArray(prefs, (group ? "log_" : "history_") + id))
+                .put("messages", store != null ? store.read(id) : storedArray(prefs, (group ? "log_" : "history_") + id))
                 .put("diaries", storedArray(prefs, "diary_" + id));
         for (String field : TEXT_FIELDS) file.put(field, prefs.getString(field + "_" + id, ""));
         if (group) {

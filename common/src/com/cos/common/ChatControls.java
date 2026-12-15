@@ -21,13 +21,17 @@ public final class ChatControls {
     public interface Edit { void save(String text); }
 
     static void bind(TextView row, Dialogs dialogs, JSONObject message, Runnable favorite,
-                     Runnable branch, Edit edit) {
+                     Runnable branch, Edit edit, ReplyReview review) {
         String content = message.optString("content");
         row.setOnLongClickListener(v -> {
             AlertDialog.Builder menu = dialogs.create();
             Context ctx = menu.getContext();
             String star = message.optBoolean("favorite") ? "取消收藏" : "收藏消息";
-            menu.setItems(new String[]{"编辑消息", "复制全文", "选择文字", "从这里创建分支", star}, (dialog, which) -> {
+            java.util.List<String> items = new java.util.ArrayList<>(java.util.Arrays.asList(
+                    "编辑消息", "复制全文", "选择文字", "从这里创建分支", star));
+            if (review != null && ReplyQuality.character(message)) items.add("检查 / 局部重写");
+            menu.setItems(items.toArray(new String[0]), (dialog, which) -> {
+                if (which == 5) { review.open(message); return; }
                 if (which == 4) { favorite.run(); return; }
                 if (which == 3) { branch.run(); return; }
                 if (which == 1) {

@@ -49,27 +49,40 @@ public final class StoryBook {
         return false;
     }
 
-    private static String player(JSONObject m) {
+    static String player(JSONObject m) {
         return "user".equals(m.optString("who", m.optString("role"))) ? ChatApi.string(m, "content").trim() : "";
     }
 
     static List<JSONObject> suggestions(List<JSONObject> log) {
-        List<JSONObject> result = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (int i = log.size() - 1; i >= Math.max(0, log.size() - 40); i--) {
-            if (log.get(i).has("privateTo")) continue;
-            String text = player(log.get(i));
-            if (text.isEmpty() || text.length() > 195 || !seen.add(text)) continue;
-            int type = matches(text, "约好|答应|下次|明天|说定|约定") ? 2
-                    : matches(text, "喜欢|讨厌|生日|过敏|害怕|我叫|习惯|不吃") ? 0
-                    : matches(text, "以前|曾经|第一次|上次|一起去过") ? 1
-                    : matches(text, "世界|规则|设定") ? 4 : 3;
-            result.add(memory(type, text, false));
-        }
-        return result;
+        return MemoryRules.collect(log, null, false, new HashSet<>());
     }
 
-    private static boolean matches(String text, String pattern) {
+    static boolean expired(JSONObject item, long now) {
+        long until = item.optLong("expiresAt", 0);
+        return until > 0 && until <= now;
+    }
+
+    List<JSONObject> candidates(List<JSONObject> log, Collection<String> members) {
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < memories.length(); i++) {
+            JSONObject item = memories.optJSONObject(i);
+            if (item != null) seen.add(MemoryRules.unquote(ChatApi.string(item, "text")));
+        }
+        return MemoryRules.collect(log, members, true, seen);
+    }
+
+    List<Integer> conflicts(String text, int except) {
+        long now = System.currentTimeMillis();
+        List<Integer> found = new ArrayList<>();
+        for (int i = 0; i < memories.length(); i++) {
+            JSONObject item = memories.optJSONObject(i);
+            if (i != except && item != null && !expired(item, now)
+                    && MemoryRules.conflict(ChatApi.string(item, "text"), text)) found.add(i);
+        }
+        return found;
+    }
+
+    static boolean matches(String text, String pattern) {
         return Pattern.compile(pattern).matcher(text).find();
     }
 
@@ -105,25 +118,44 @@ public final class StoryBook {
     }
 
     public String context(List<JSONObject> log, boolean alternate) {
+        return context(log, alternate, false, System.currentTimeMillis());
+    }
+
+    String context(List<JSONObject> log, boolean alternate, boolean explain, long now) {
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
         StringBuilder query = new StringBuilder();
+        String last = "";
         for (int i = Math.max(0, end - 8); i < end; i++) {
             if (log.get(i).has("privateTo")) continue;
             String text = player(log.get(i));
-            if (!text.isEmpty()) query.append(DiaryMemory.excerpt(text, 500)).append('\n');
+            if (text.isEmpty()) continue;
+            last = DiaryMemory.excerpt(text, 500);
+            query.append(last).append('\n');
         }
-        Set<String> terms = pairs(query.toString());
+        Set<String> terms = pairs(query.toString()), current = pairs(last);
+        int topics = MemoryRules.topics(last);
         TreeMap<Integer,List<String>> ranked = new TreeMap<>(Collections.reverseOrder());
         for (int i = memories.length() - 1; i >= 0; i--) {
             JSONObject item = memories.optJSONObject(i);
-            if (item == null) continue;
+            if (item == null || expired(item, now)) continue;
             String text = DiaryMemory.excerpt(ChatApi.string(item, "text"), 300);
             if (text.isEmpty()) continue;
             Set<String> overlap = pairs(text);
             overlap.retainAll(terms);
-            int score = item.optBoolean("locked") ? 1000 : overlap.size();
+            int recent = overlap.size();
+            overlap.retainAll(current);
+            int topic = topics & MemoryRules.topics(text);
+            boolean locked = item.optBoolean("locked");
+            int score = locked ? Integer.MAX_VALUE : recent + overlap.size() * 3 + (topic == 0 ? 0 : 6);
+            String line = DiaryMemory.excerpt(ChatApi.string(item, "type"), 12) + "：" + text;
+            if (explain) {
+                String reason = locked ? "已锁定" : topic != 0 ?
+                        "相关话题 · " + MemoryRules.TOPIC_NAMES[Integer.numberOfTrailingZeros(topic)] :
+                        !overlap.isEmpty() ? "与最近发言匹配" : recent > 0 ? "与近期对话匹配" : "按添加顺序补充";
+                line += "\n  依据 · " + reason + " · " + MemoryRules.source(item);
+            }
             if (!ranked.containsKey(score)) ranked.put(score, new ArrayList<>());
-            ranked.get(score).add(DiaryMemory.excerpt(ChatApi.string(item, "type"), 12) + "：" + text);
+            ranked.get(score).add(line);
         }
         StringBuilder out = new StringBuilder();
         String event = describe(timeline.optJSONObject(timeline.length() - 1));

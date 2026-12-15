@@ -1,0 +1,86 @@
+package com.cos.common;
+
+import java.io.*;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import org.json.JSONObject;
+
+/** Only full-archive transfers use the larger limit. Check both physical and expanded size. */
+public final class ArchiveFiles {
+    private static final int LIMIT = 48 * 1024 * 1024;
+    private ArchiveFiles() {}
+
+    private static IOException tooLarge() {
+        return new IOException("存档解压后不能超过 48 MB");
+    }
+
+    private static InputStream bounded(InputStream stream, int limit) {
+        return new FilterInputStream(stream) {
+            int remaining = limit;
+            @Override public int read() throws IOException {
+                int value = super.read();
+                if (value >= 0 && --remaining < 0) throw tooLarge();
+                return value;
+            }
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                int n = super.read(b, off, Math.min(len, remaining + 1));
+                if (n > 0 && (remaining -= n) < 0) throw tooLarge();
+                return n;
+            }
+        };
+    }
+
+    private static int header(BufferedInputStream input) throws IOException {
+        input.mark(2);
+        int word = input.read() << 8 | input.read();
+        input.reset();
+        return word;
+    }
+
+    public static String read(InputStream in) throws IOException {
+        if (in == null) throw new IOException("无法打开存档");
+        // Allow gzip headers and minor compression overhead on incompressible data.
+        BufferedInputStream raw = new BufferedInputStream(bounded(in, LIMIT + 1024 * 1024));
+        InputStream decoded = header(raw) == 0x1f8b ? new GZIPInputStream(raw) : raw;
+        try (BufferedInputStream content = new BufferedInputStream(bounded(decoded, LIMIT))) {
+            int bom = header(content);
+            Charset charset = (bom == 0xfeff || bom == 0xfffe) ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8;
+            Reader reader = new InputStreamReader(content, charset.newDecoder());
+            StringBuilder text = new StringBuilder();
+            char[] chunk = new char[8192];
+            int n;
+            while ((n = reader.read(chunk)) != -1) text.append(chunk, 0, n);
+            if (text.length() > 0 && text.charAt(0) == '\ufeff') text.deleteCharAt(0);
+            return text.toString();
+        }
+    }
+
+    /** Leave the caller's output open so a recovery file can be synced before atomic rename. */
+    public static void write(OutputStream out, JSONObject data, boolean gzip) throws IOException {
+        if (out == null || data == null) throw new IOException("无法写入存档");
+        String json = data.toString();
+        if (json == null) throw new IOException("存档数据无效");
+        OutputStream sink = new FilterOutputStream(out) {
+            @Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); }
+            @Override public void close() throws IOException { flush(); }
+        };
+        OutputStream encoded = gzip ? new GZIPOutputStream(sink) : sink;
+        try (Writer writer = new OutputStreamWriter(new OutputStream() {
+            int remaining = LIMIT;
+            @Override public void write(int b) throws IOException {
+                if (--remaining < 0) throw tooLarge();
+                encoded.write(b);
+            }
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                if ((remaining -= len) < 0) throw tooLarge();
+                encoded.write(b, off, len);
+            }
+            @Override public void close() throws IOException { encoded.close(); }
+        }, StandardCharsets.UTF_8)) {
+            for (int i = 0; i < json.length(); i += 8192)
+                writer.write(json, i, Math.min(json.length() - i, 8192));
+        }
+    }
+}

@@ -6,6 +6,8 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.widget.*;
 import org.json.JSONObject;
+import java.util.Collection;
+import java.util.List;
 
 public final class RoleDialog {
     public interface Save { void update(JSONObject value); }
@@ -32,6 +34,17 @@ public final class RoleDialog {
     }
 
     public static void show(ChatControls.Dialogs dialogs, String name, JSONObject base, RoleState state, Save save) {
+        show(dialogs, name, base, state, null, null, save);
+    }
+
+    public static void showGroup(ChatControls.Dialogs dialogs, String name, String uid, JSONObject base,
+                                 List<JSONObject> log, Collection<String> all, Save save) {
+        show(dialogs, name, base, GroupRelations.personal(base, log, name, uid),
+                GroupRelations.shared(base, log, name, uid, all), all, save);
+    }
+
+    private static void show(ChatControls.Dialogs dialogs, String name, JSONObject base, RoleState state,
+                             RoleState common, Collection<String> all, Save save) {
         JSONObject before = state.snapshot();
         AlertDialog.Builder builder = dialogs.create();
         Context ctx = builder.getContext();
@@ -42,9 +55,15 @@ public final class RoleDialog {
         box.setPadding(pad, pad / 2, pad, pad);
         scroll.addView(box);
         TextView help = new TextView(ctx);
-        help.setText("根据已回复的对话在本机估算。50 表示沿用人设，数值只影响语气。保存修正后，从下一轮继续变化。"
-                + (state.reason.isEmpty() ? "" : "\n最近依据：" + state.reason));
+        help.setText("根据已回复的对话在本机估算，仅影响语气。"
+                + (common == null ? "" : "这里包含本人私聊。群聊只使用共同可见的依据。手动改动的项目对两处生效。"));
         box.addView(help);
+        Button history = new Button(ctx);
+        history.setText("查看近期变化");
+        history.setOnClickListener(v -> dialogs.create().setTitle("最近 8 次变化")
+                .setMessage(state.history().isEmpty() ? "本次对话暂无记录。" : state.history())
+                .setPositiveButton("关闭", null).show());
+        box.addView(history);
         CheckBox enable = new CheckBox(ctx);
         enable.setText("聊天时使用关系与情绪");
         enable.setChecked(state.enabled);
@@ -53,10 +72,39 @@ public final class RoleDialog {
         lock.setText("锁定当前状态，不随对话变化");
         lock.setChecked(state.locked);
         box.addView(lock);
-        EditText trust = field(box, "信任程度（0–100）", String.valueOf(state.trust), 3);
-        EditText closeness = field(box, "亲近程度（0–100）", String.valueOf(state.closeness), 3);
-        trust.setInputType(InputType.TYPE_CLASS_NUMBER);
-        closeness.setInputType(InputType.TYPE_CLASS_NUMBER);
+        CheckBox hide = new CheckBox(ctx);
+        hide.setText("隐藏关系数值");
+        hide.setChecked(state.hideScores);
+        box.addView(hide);
+        TextView summary = new TextView(ctx);
+        summary.setText("信任 · " + RoleState.level(state.trust) + "    亲近 · " + RoleState.level(state.closeness)
+                + "\n安心 · " + RoleState.level(state.safety) + "    默契 · " + RoleState.level(state.rapport));
+        box.addView(summary);
+        LinearLayout scores = new LinearLayout(ctx);
+        scores.setOrientation(LinearLayout.VERTICAL);
+        box.addView(scores);
+        TextView scale = new TextView(ctx);
+        scale.setText("0–100，50 表示沿用原本人设");
+        scores.addView(scale);
+        EditText trust = field(scores, "信任程度", String.valueOf(state.trust), 3);
+        EditText closeness = field(scores, "亲近程度", String.valueOf(state.closeness), 3);
+        EditText safety = field(scores, "相处安全感", String.valueOf(state.safety), 3);
+        EditText rapport = field(scores, "合作默契", String.valueOf(state.rapport), 3);
+        for (EditText item : new EditText[]{trust, closeness, safety, rapport})
+            item.setInputType(InputType.TYPE_CLASS_NUMBER);
+        Runnable visibility = () -> {
+            scores.setVisibility(hide.isChecked() ? LinearLayout.GONE : LinearLayout.VISIBLE);
+            summary.setVisibility(hide.isChecked() ? LinearLayout.VISIBLE : LinearLayout.GONE);
+        };
+        visibility.run();
+        hide.setOnCheckedChangeListener((button, checked) -> visibility.run());
+        TextView speedLabel = new TextView(ctx);
+        speedLabel.setText("反应速度 · 调整后从下一轮生效");
+        box.addView(speedLabel);
+        Spinner speed = new Spinner(ctx);
+        speed.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item, RoleState.SPEEDS));
+        speed.setSelection(state.speed);
+        box.addView(speed);
         EditText mood = field(box, "当前情绪", state.mood, 40);
         EditText conflict = field(box, "尚未解决的矛盾", state.conflict, 120);
         EditText impression = field(box, "对玩家的印象", state.impression, 120);
@@ -78,10 +126,14 @@ public final class RoleDialog {
                             save.update(reset.snapshot());
                         }).show()).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            int a = number(trust), b = number(closeness);
-            if (a < 0 || b < 0) return;
+            int a = number(trust), b = number(closeness), c = number(safety), e = number(rapport);
+            if (a < 0 || b < 0 || c < 0 || e < 0) { hide.setChecked(false); return; }
             state.trust = a;
             state.closeness = b;
+            state.safety = c;
+            state.rapport = e;
+            state.hideScores = hide.isChecked();
+            state.speed = speed.getSelectedItemPosition();
             state.mood = mood.getText().toString().trim();
             state.conflict = conflict.getText().toString().trim();
             state.impression = impression.getText().toString().trim();
@@ -89,7 +141,10 @@ public final class RoleDialog {
             state.enabled = enable.isChecked();
             state.locked = lock.isChecked();
             state.length = length.getSelectedItemPosition();
-            save.update(state.changes(base, before));
+            boolean adjusted = RoleState.adjusted(state.snapshot(), before);
+            JSONObject changed = state.changes(base, before);
+            if (common != null && adjusted) GroupRelations.correct(changed, before, common, all);
+            save.update(changed);
             dialog.dismiss();
         });
     }

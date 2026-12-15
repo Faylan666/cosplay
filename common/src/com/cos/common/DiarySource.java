@@ -3,14 +3,15 @@ package com.cos.common;
 import org.json.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public final class DiarySource {
     private DiarySource() {}
 
-    public static int start(int anchor, int end, int span) {
-        if (anchor < 0 || anchor > end) anchor = 0;
-        return Math.max(anchor, end - Math.max(1, span));
+    public static int start(int anchor, int end) {
+        return anchor < 0 || anchor > end ? 0 : anchor;
     }
 
     // Hash only the selected messages. Discarding alternate replies must not invalidate the link.
@@ -32,17 +33,31 @@ public final class DiarySource {
                 .put("digest", digest(log, from, end)));
     }
 
+    // Identical same-day prose is stored once. Keep the later evidence when it follows
+    // the same author's earlier ranges. Never add an unverified source to an imported entry.
+    public static void appendDistinct(JSONArray existing, JSONArray next) {
+        if (existing == null || next == null) return;
+        JSONObject last = existing.optJSONObject(existing.length() - 1), first = next.optJSONObject(0);
+        if (last == null || first == null || last.optInt("end", Integer.MAX_VALUE) > first.optInt("from", -1)) return;
+        for (int i = 0; i < next.length(); i++) existing.put(next.opt(i));
+    }
+
+    static String speakerRole(JSONObject row) {
+        String who = ChatApi.string(row, "who");
+        return who.isEmpty() ? ChatApi.string(row, "role") : who;
+    }
+
     public static JSONArray transcript(List<JSONObject> log, int from, int end, String author, boolean group)
             throws JSONException {
         JSONArray transcript = new JSONArray();
         for (int i = from; i < end; i++) {
             JSONObject entry = log.get(i);
-            String who = ChatApi.string(entry, "who");
+            String who = speakerRole(entry);
             String name = ChatApi.string(entry, "name");
             String content = ChatApi.string(entry, "content");
             if (content.trim().isEmpty() || (group && "narrator".equals(who))) continue;
             String speaker = name.isEmpty() ? (group ? "某人" : "我") : name;
-            if ("user".equals(who) || "user".equals(ChatApi.string(entry, "role"))) speaker = "玩家";
+            if ("user".equals(who)) speaker = "玩家";
             else if ("narrator".equals(who)) speaker = "旁白";
             else if (name.equals(author)) speaker = "我";
             transcript.put(new JSONObject().put("发言者", speaker).put("内容", content));
@@ -54,9 +69,15 @@ public final class DiarySource {
             throws JSONException {
         JSONArray result = new JSONArray();
         if (refs == null) return result;
+        // If A, B, A were recorded, deduplication attaches the last source to A.
+        // A later same-day merge concatenates [A1, A2, B]. Restore the log order
+        // before checking for overlaps and verifying each source independently.
+        List<JSONObject> ordered = new ArrayList<>(refs.length());
+        for (int i = 0; i < refs.length(); i++) ordered.add(refs.getJSONObject(i));
+        if (ordered.size() > 1) Collections.sort(ordered,
+                (a, b) -> Integer.compare(a.optInt("from"), b.optInt("from")));
         int last = 0;
-        for (int i = 0; i < refs.length(); i++) {
-            JSONObject ref = refs.getJSONObject(i);
+        for (JSONObject ref : ordered) {
             int from = ref.getInt("from"), end = ref.getInt("end");
             if (from < last || end <= from || end > log.size() ||
                     !digest(log, from, end).equals(ref.optString("digest"))) return new JSONArray();
