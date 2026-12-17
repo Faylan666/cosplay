@@ -20,6 +20,7 @@ public class DiaryWriterTest {
  AtomicInteger requests = new AtomicInteger();
  List<Integer> saved = new ArrayList<>();
  List<Integer> failure = new ArrayList<>();
+ volatile boolean truncate;
  volatile String bodySeen = "";
  int finished = 0;
  @Before public void start() throws Exception {
@@ -28,6 +29,7 @@ public class DiaryWriterTest {
      int n = requests.incrementAndGet();
      bodySeen = new String(exchange.getRequestBody().readAllBytes(), "UTF-8");
      String result = n == 2 ? "{}" : "{\"choices\":[{\"message\":{\"content\":\"step-"+n+"\"}}]}";
+     if (truncate) result = "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"半篇日记\"}}]}";
      byte[] raw = result.getBytes("UTF-8");
      exchange.sendResponseHeaders(n==2?500:200,raw.length);
      try(OutputStream out = exchange.getResponseBody()) { out.write(raw); }
@@ -73,6 +75,14 @@ public class DiaryWriterTest {
    assertEquals(Arrays.asList(1,3),saved);
    assertEquals(Arrays.asList(2),failure);
    assertEquals(1,finished);
+ }
+ @Test public void truncatedResponseDoesNotAdvanceDiary() throws Exception {
+   truncate = true;
+   run(true, false);
+   assertEquals(1, requests.get());
+   assertTrue(saved.isEmpty());
+   assertEquals(Arrays.asList(1), failure);
+   assertEquals(1, finished);
  }
  @Test public void cancellation() throws Exception {
    run(true,true);

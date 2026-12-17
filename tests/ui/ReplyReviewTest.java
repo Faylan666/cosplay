@@ -54,6 +54,32 @@ public class ReplyReviewTest {
         server.start();
     }
 
+    @Test public void alternateUsesRenamedMemberEvenIfAnotherHasTheOriginalName() throws Exception {
+        JSONObject user = new JSONObject().put("who", "user").put("content", "想睡觉")
+                .put("replySpeaker", "梅");
+        JSONObject old = ReplyChoices.line("assistant", "梅", ORIGINAL).put("speakerId", "a");
+        JSONArray viewers = new JSONArray().put("a").put("b");
+        SceneAccess.stamp(user, viewers, "");
+        SceneAccess.stamp(old, viewers, "");
+        SharedPreferences state = RuntimeEnvironment.getApplication().getSharedPreferences("coss", 0);
+        state.edit().putString("key", "offline").putString("base", "http://127.0.0.1:" + server.getAddress().getPort())
+                .putString("cast_a0", "[{\"name\":\"林\",\"uid\":\"a\"},{\"name\":\"梅\",\"uid\":\"b\"}]")
+                .putString("log_a0", new JSONArray().put(user).put(old).toString()).commit();
+        Activity app = Robolectric.buildActivity(com.coss.group.MainActivity.class).setup().get();
+        java.lang.reflect.Method send = app.getClass().getDeclaredMethod("sendReply", boolean.class, boolean.class);
+        send.setAccessible(true);
+        send.invoke(app, true, true);
+        for (int i = 0; i < 500 && !state.getString("log_a0", "").contains("早点休息"); i++) {
+            Thread.sleep(10);
+            shadowOf(Looper.getMainLooper()).idle();
+        }
+        assertEquals(1, calls.get());
+        JSONArray saved = new JSONArray(state.getString("log_a0", ""));
+        assertEquals("林", saved.getJSONObject(1).getString("name"));
+        assertEquals("a", saved.getJSONObject(1).getString("speakerId"));
+        assertEquals(2, ReplyChoices.count(saved.getJSONObject(0)));
+    }
+
     @After public void stop() { server.stop(0); }
 
     @SuppressWarnings("unchecked")

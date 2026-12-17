@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.zip.GZIPOutputStream;
 import org.json.JSONObject;
+import org.json.JSONArray;
+import org.json.JSONException;
 
 public final class ArchiveFilesTest {
     private static void check(boolean result, String name) {
@@ -56,6 +58,20 @@ public final class ArchiveFilesTest {
         gzip[gzip.length - 8] ^= 1;
         invalid(gzip, "gzip checksum mismatch rejected");
         invalid(new byte[]{(byte)0xc0, 0}, "invalid UTF-8 rejected");
+        JSONArray roles = new JSONArray().put(new JSONObject().put("name", "林"))
+                .put(new JSONObject().put("name", "梅"));
+        JSONObject archive = new JSONObject().put("format", "cos-archive").put("version", 1)
+                .put("app", "coss").put("roles", roles).put("messages", new JSONArray())
+                .put("diaries", new JSONArray());
+        ArchiveBackup.parse(archive.toString(), "coss");
+        roles.getJSONObject(0).put("uid", "same");
+        roles.getJSONObject(1).put("uid", "same");
+        try {
+            ArchiveBackup.parse(archive.toString(), "coss");
+            throw new AssertionError("duplicate private identities accepted");
+        } catch (JSONException expected) {
+            check(expected.getMessage().contains("编号重复"), "legacy cast accepted, duplicate IDs rejected");
+        }
         int mb = 1024 * 1024;
         check(read(compressed(17 * mb)).length() == 17 * mb, "full archive larger than ordinary text files");
         invalid(compressed(48 * mb + 1), "compressed input cannot bypass expanded limit");

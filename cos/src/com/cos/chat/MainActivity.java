@@ -787,6 +787,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChoices() {
+        if (navigator != null && !navigator.showingLatest()) return;
         if (choiceRow != null) msgContainer.removeView(choiceRow);
         choiceRow = null;
         int p = ReplyChoices.player(history);
@@ -1901,8 +1902,11 @@ public class MainActivity extends Activity {
                     cancelDiary(sid);
                     recovery.before(sid, recoverySource(sid), () -> {
                         JSONObject carry = RoleState.newChat(relation(activeSlot), history, slotName(activeSlot), false);
-                        chatStore.clear(sid, prefs.edit().putString("relation_" + sid, carry.toString()).remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid)
-                                .putString("history_" + sid, "[]"));
+                        if (!chatStore.startFresh(sid, prefs.edit().putString("relation_" + sid, carry.toString())
+                                .remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid))) {
+                            toast("无法读取日记，已保留原聊天");
+                            return;
+                        }
                         history.clear();
                         String greeting = getFirstMes();
                         if (!TextUtils.isEmpty(greeting)) addMessage("assistant", greeting);

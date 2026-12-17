@@ -15,11 +15,17 @@ public final class DiaryMemory {
     private DiaryMemory() {}
 
     public static <T extends Entry> List<T> select(List<T> diary, int limit) {
+        return select(diary, limit, entry -> true);
+    }
+
+    public interface Eligible<T> { boolean include(T entry); }
+
+    public static <T extends Entry> List<T> select(List<T> diary, int limit, Eligible<T> eligible) {
         boolean[] selected = new boolean[diary.size()];
         int remaining = limit;
         for (int mode = PINNED; mode >= RECENT && remaining > 0; mode--) {
             for (int i = diary.size() - 1; i >= 0 && remaining > 0; i--) {
-                if (diary.get(i).memoryMode() == mode) {
+                if (diary.get(i).memoryMode() == mode && eligible.include(diary.get(i))) {
                     selected[i] = true;
                     remaining--;
                 }
@@ -35,6 +41,8 @@ public final class DiaryMemory {
     }
 
     public static String excerpt(String content, int limit) {
-        return content.length() > limit ? content.substring(0, limit) + "…" : content;
+        if (content.length() <= limit) return content;
+        if (limit > 0 && Character.isHighSurrogate(content.charAt(limit - 1))) limit--;
+        return content.substring(0, limit) + "…";
     }
 }

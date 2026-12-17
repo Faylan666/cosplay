@@ -62,7 +62,7 @@ public final class ChatStore {
     public JSONArray read(String id) throws JSONException {
         String raw = prefs.getString(prefix + id, "");
         if (raw.startsWith(PREFIX)) return rows(raw);
-        return raw.isEmpty() ? new JSONArray() : new JSONArray(raw);
+        return ArchiveBackup.storedArray(raw);
     }
 
     public int count(String id) throws JSONException {
@@ -90,7 +90,7 @@ public final class ChatStore {
             if (!raw.equals(prefs.getString(key, null))) return;
             String token = PREFIX + UUID.randomUUID();
             try {
-                JSONArray source = new JSONArray(raw);
+                JSONArray source = ArchiveBackup.storedArray(raw);
                 replace(token, 0, source.length(), source::getJSONObject, true);
                 JSONArray check = rows(token);
                 if (check.length() != source.length()) throw new JSONException("消息数量不符");
@@ -152,6 +152,28 @@ public final class ChatStore {
         if (raw.startsWith(PREFIX)) clear(id, prefs.edit().putString(key, json));
         else prefs.edit().putString(key, json).apply();
         if (messages.size() >= THRESHOLD) schedule(id, json);
+    }
+
+    /** Message positions are local to one conversation. Keep diary text and unknown fields,
+     * but never let identical messages in a new chat reactivate old source links. */
+    public boolean startFresh(String id, SharedPreferences.Editor edit) {
+        String key = "diary_" + id;
+        String raw = prefs.getString(key, "");
+        if (!raw.isEmpty()) {
+            try {
+                JSONArray entries = ArchiveBackup.storedArray(raw);
+                boolean changed = false;
+                for (int i = 0; i < entries.length(); i++) {
+                    JSONObject diary = entries.getJSONObject(i);
+                    if (diary.remove("sources") != null) changed = true;
+                }
+                if (changed) edit.putString(key, entries.toString());
+            } catch (JSONException invalid) {
+                return false;
+            }
+        }
+        clear(id, edit.putString(prefix + id, "[]"));
+        return true;
     }
 
     /** The same editor also carries archive metadata, diary cursors and relation changes. */

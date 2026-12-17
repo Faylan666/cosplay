@@ -9,7 +9,7 @@ public final class DiaryBatch {
     public final int end;
     public final JSONArray transcript = new JSONArray(), sources = new JSONArray();
 
-    private DiaryBatch(List<JSONObject> rows, List<Integer> indices, String author, boolean group)
+    private DiaryBatch(List<JSONObject> rows, List<Integer> indices, String author, String uid)
             throws JSONException {
         end = indices.get(indices.size() - 1) + 1;
         // Keep separate source ranges across holes. No hidden content or digest enters this diary.
@@ -17,7 +17,7 @@ public final class DiaryBatch {
             int from = indices.get(i++), to = from + 1;
             while (i < indices.size() && indices.get(i) == to) { i++; to++; }
             sources.put(DiarySource.capture(rows, from, to).getJSONObject(0));
-            JSONArray part = DiarySource.transcript(rows, from, to, author, group);
+            JSONArray part = DiarySource.transcript(rows, from, to, author, uid != null, uid);
             for (int j = 0; j < part.length(); j++) transcript.put(part.get(j));
         }
     }
@@ -60,7 +60,7 @@ public final class DiaryBatch {
                 indices.add(i);
             }
             if (indices.isEmpty()) break;
-            DiaryBatch next = new DiaryBatch(rows, indices, author, uid != null);
+            DiaryBatch next = new DiaryBatch(rows, indices, author, uid);
             batches.add(next);
             cursor = next.end;
         }

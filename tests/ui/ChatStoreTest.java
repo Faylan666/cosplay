@@ -251,6 +251,31 @@ public class ChatStoreTest {
         assertEquals(new JSONArray(lines).toString(), store.read("a").toString());
     }
 
+    @Test public void malformedLegacyHistoryIsNeverPartiallyDisplayedOrMigrated() throws Exception {
+        for (String raw : new String[]{"[{},false]", "[{}]broken"}) {
+            prefs.edit().putString("log_a", raw).commit();
+            List<JSONObject> displayed = sample(1);
+            try {
+                store.load("a", displayed);
+                fail("invalid messages accepted");
+            } catch (JSONException expected) {
+                assertTrue(displayed.isEmpty());
+                assertTrue(store.unreadable("a"));
+                assertEquals(raw, prefs.getString("log_a", ""));
+                assertTrue(waitingForBackup.isEmpty());
+            }
+        }
+    }
+
+    @Test public void invalidDiaryPreventsPartialReset() throws Exception {
+        migrate("a", sample(120));
+        prefs.edit().putString("diary_a", "[{}]broken").putInt("progress", 7).commit();
+        assertFalse(store.startFresh("a", prefs.edit().remove("progress")));
+        assertEquals(120, store.count("a"));
+        assertEquals(7, prefs.getInt("progress", 0));
+        assertEquals("[{}]broken", prefs.getString("diary_a", ""));
+    }
+
     @Test public void missingDatabaseRowsDoNotSilentlyEraseConversation() throws Exception {
         String token = "@chat-v1/absent";
         prefs.edit().putString("log_a", token).commit();

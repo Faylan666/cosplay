@@ -86,5 +86,16 @@ public class DiaryBatchTest {
         check(plan(rows, 0, null).get(0).transcript.getJSONObject(1).getString("发言者").equals("旁白"),
                 "legacy narrator preserved in solo diaries");
         System.out.println("PASS private, absent, narrator and sparse group scopes");
+
+        rows.clear();
+        rows.add(line(1, "assistant").put("name", "旧名字").put("speakerId", "me"));
+        rows.add(line(2, "assistant").put("name", "梅").put("speakerId", "other"));
+        DiaryBatch renamed = plan(rows, 0, "me").get(0);
+        check("我".equals(renamed.transcript.getJSONObject(0).getString("发言者")), "renamed author");
+        check(!"我".equals(renamed.transcript.getJSONObject(1).getString("发言者")), "different member");
+        check(renamed.transcript.toString().equals(DiarySource.resolve(rows, renamed.sources, "梅", true, "me").toString()),
+                "rebuilding the same transcript after a rename");
+        check("好…".equals(DiaryMemory.excerpt("好🌙晚安", 2)), "avoid splitting emoji");
+        System.out.println("PASS stable member IDs for diary authors and Unicode excerpts");
     }
 }

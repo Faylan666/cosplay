@@ -6,7 +6,6 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -43,18 +42,10 @@ public final class ChatApi {
             JSONObject message = new JSONObject().put("role", "user").put("content", "Reply with OK.");
             JSONObject body = new JSONObject().put("model", model).put("stream", false)
                     .put("max_tokens", 16).put("messages", new JSONArray().put(message));
-            String reply = new Request(base, key).execute(body, null, 10_000, 15_000, true);
+            String reply = new Request(base, key).execute(body, null, 10_000, 15_000);
             return reply.isEmpty() ? "服务已响应，但没有返回可用回复" : "连接成功，模型已返回回复";
         } catch (HttpError e) {
-            switch (e.status) {
-                case 401:
-                case 403: return "鉴权失败，请检查 API Key 和模型权限（HTTP " + e.status + "）";
-                case 404: return "接口或模型未找到，请检查地址和模型名称（HTTP 404）";
-                case 429: return "服务限流或用量已达上限（HTTP 429）";
-                default:
-                    if (e.status >= 500) return "模型服务暂时出错（HTTP " + e.status + "）";
-                    return "服务拒绝了测试请求，请检查模型和服务配置（HTTP " + e.status + "）";
-            }
+            return e.getMessage();
         } catch (java.net.SocketTimeoutException e) {
             return "连接或读取超时";
         } catch (java.net.UnknownHostException e) {
@@ -65,11 +56,18 @@ public final class ChatApi {
     }
 
     private static final class HttpError extends IOException {
-        final int status;
+        HttpError(int status) {
+            super(description(status) + "（HTTP " + status + "）");
+        }
 
-        HttpError(int status, String detail) {
-            super("HTTP " + status + (detail.isEmpty() ? "" : " " + detail));
-            this.status = status;
+        private static String description(int status) {
+            switch (status) {
+                case 401:
+                case 403: return "鉴权失败，请检查 API Key 和模型权限";
+                case 404: return "接口或模型未找到，请检查地址和模型名称";
+                case 429: return "服务限流或用量已达上限";
+                default: return status >= 500 ? "模型服务暂时出错" : "服务拒绝了请求，请检查模型和服务配置";
+            }
         }
     }
 
@@ -121,11 +119,10 @@ public final class ChatApi {
         }
 
         public String execute(JSONObject body, Progress progress) throws Exception {
-            return execute(body, progress, 20_000, progress == null ? 120_000 : 180_000, false);
+            return execute(body, progress, 20_000, progress == null ? 120_000 : 180_000);
         }
 
-        private String execute(JSONObject body, Progress progress, int connectTimeout, int readTimeout,
-                               boolean diagnostic) throws Exception {
+        private String execute(JSONObject body, Progress progress, int connectTimeout, int readTimeout) throws Exception {
             boolean streaming = progress != null;
             HttpURLConnection conn = (HttpURLConnection) endpoint(base).openConnection();
             try {
@@ -148,14 +145,8 @@ public final class ChatApi {
                     out.write(payload);
                 }
                 int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    if (diagnostic) throw new HttpError(status, "");
-                    String detail = "";
-                    try (InputStream error = conn.getErrorStream()) {
-                        if (error != null) detail = readPreview(error);
-                    } catch (IOException ignored) { }
-                    throw new HttpError(status, detail);
-                }
+                // Providers may echo credentials or the prompt in their error bodies.
+                if (status < 200 || status >= 300) throw new HttpError(status);
                 try (BufferedReader in = new BufferedReader(new InputStreamReader(
                         conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
@@ -168,6 +159,8 @@ public final class ChatApi {
                     StringBuilder json = new StringBuilder(line);
                     while ((line = in.readLine()) != null) json.append('\n').append(line);
                     return readMessage(json.toString());
+                } catch (JSONException invalid) {
+                    throw new IOException("API 返回格式无效");
                 }
             } finally {
                 synchronized (this) {
@@ -177,21 +170,16 @@ public final class ChatApi {
             }
         }
 
-        private String readPreview(InputStream in) throws IOException {
-            InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
-            char[] buffer = new char[300];
-            int count = reader.read(buffer);
-            if (count <= 0) return "";
-            String result = new String(buffer, 0, count).trim();
-            return key.isEmpty() ? result : result.replace(key, "[已隐藏]");
-        }
+    }
+
+    private static void checkFinish(String reason) throws IOException {
+        if ("length".equals(reason)) throw new IOException("回复达到长度上限，未保存不完整的内容，请缩短请求后重试");
+        if ("content_filter".equals(reason)) throw new IOException("回复被 API 内容筛选拦截");
     }
 
     private static JSONObject choice(JSONObject response) throws IOException {
         if (response.has("error") && !response.isNull("error")) {
-            JSONObject error = response.optJSONObject("error");
-            String code = error == null ? "" : string(error, "code");
-            throw new IOException(code.matches("[A-Za-z0-9_-]{1,64}") ? "API 错误（" + code + "）" : "API 返回了错误");
+            throw new IOException("API 返回了错误，请检查模型与服务配置");
         }
         JSONArray choices = response.optJSONArray("choices");
         return choices == null ? null : choices.optJSONObject(0);
@@ -199,9 +187,7 @@ public final class ChatApi {
 
     private static String readMessage(String json) throws JSONException, IOException {
         JSONObject result = choice(new JSONObject(json));
-        if (result != null && "content_filter".equals(string(result, "finish_reason"))) {
-            throw new IOException("回复被 API 内容筛选拦截");
-        }
+        if (result != null) checkFinish(string(result, "finish_reason"));
         JSONObject message = result == null ? null : result.optJSONObject("message");
         return message == null ? "" : string(message, "content").trim();
     }
@@ -227,7 +213,7 @@ public final class ChatApi {
                     JSONObject first = choice(chunk);
                     if (first == null) continue;
                     String reason = string(first, "finish_reason");
-                    if ("content_filter".equals(reason)) throw new IOException("回复被 API 内容筛选拦截");
+                    checkFinish(reason);
                     JSONObject delta = first.optJSONObject("delta");
                     if (delta == null) delta = first.optJSONObject("message");
                     if (delta != null) {

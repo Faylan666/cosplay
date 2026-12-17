@@ -145,5 +145,15 @@ public class ChatPagingTest {
         assertEquals(2100, messages.size());
         assertTrue(box.getChildCount() <= 63);
         assertTrue(root.findViewWithTag(messages.get(2099)).getGlobalVisibleRect(new Rect()));
+        find(root, TextView.class, "查看更早消息").performClick();
+        draw(root);
+        // Changing settings or finishing a pending diary refreshes the choice controls.
+        Method choices = type.getDeclaredMethod("showChoices");
+        choices.setAccessible(true);
+        choices.invoke(app);
+        assertNull(((View)field(app, "choiceRow")).getParent());
+        find(root, TextView.class, "回到最新").performClick();
+        draw(root);
+        assertSame(box, ((View)field(app, "choiceRow")).getParent());
     }
 }

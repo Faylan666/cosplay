@@ -250,6 +250,8 @@ public final class ChatNavigator {
         original = null;
     }
 
+    public boolean showingLatest() { return atEnd; }
+
     public boolean active() { return actions.getVisibility() == View.VISIBLE; }
 
     public void reset() {

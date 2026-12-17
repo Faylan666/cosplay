@@ -784,15 +784,20 @@ public class MainActivity extends Activity {
 
     // ---- 日记（记忆） ----
 
-    private List<Diary> recentDiaries(String role, int n) {
-        return recentDiaries(role, n, activeArch);
-    }
-    private List<Diary> recentDiaries(String role, int n, int archive) {
-        List<Diary> entries = new ArrayList<>();
-        for (Diary d : readDiaries(archId(archive))) {
-            if (role.equals(d.role) && (d.ownerId.isEmpty() || roleById(d.ownerId) != null)) entries.add(d);
-        }
-        return DiaryMemory.select(entries, n);
+    private List<Diary> selectedDiaries(Role author, int archive, boolean shared) {
+        int limit = prefs.getInt("memoryCount", 5);
+        if (limit <= 0) return new ArrayList<>();
+        List<Diary> entries = readDiaries(archId(archive));
+        if (entries.isEmpty()) return entries;
+        List<JSONObject> publicLog = shared ? SceneAccess.view(log, presentIds(), "", true) : null;
+        return DiaryMemory.select(entries, limit, diary -> {
+            if (!author.name.equals(diary.role)
+                    || (!diary.ownerId.isEmpty() && !author.uid.equals(diary.ownerId))) return false;
+            if (!shared) return true;
+            try {
+                return DiarySource.resolve(publicLog, diary.sources, author.name, true, author.uid).length() > 0;
+            } catch (org.json.JSONException invalid) { return false; }
+        });
     }
 
     private void showMemoryPreview() {
@@ -801,7 +806,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < names.length; i++) names[i] = cast.get(i).name;
         newDialog().setTitle("查看谁的记忆？")
                 .setItems(names, (dialog, which) -> {
-                    List<Diary> selected = recentDiaries(names[which], prefs.getInt("memoryCount", 5), activeArch);
+                    List<Diary> selected = selectedDiaries(cast.get(which), activeArch, false);
                     List<JSONObject> shared = SceneAccess.view(log, presentIds(), "", false);
                     StringBuilder preview = new StringBuilder(new StoryBook(prefs, archName()).context(shared, false));
                     if (prefs.getBoolean(StoryRecall.ENABLED, false)) {
@@ -825,25 +830,13 @@ public class MainActivity extends Activity {
     /** 把日记整理成可塞进 prompt 的回忆块。 */
     private String buildMemoryBlock(Role r) { return buildMemoryBlock(r, activeArch); }
     private String buildMemoryBlock(Role r, int archive) {
-        int n = prefs.getInt("memoryCount", 5);
-        List<Diary> ds = recentDiaries(r.name, n, archive);
-        if (privateTarget().isEmpty()) {
-            List<JSONObject> publicLog = SceneAccess.view(log, presentIds(), "", true);
-            List<Diary> safe = new ArrayList<>();
-            for (Diary diary : ds) {
-                try {
-                    if (DiarySource.resolve(publicLog, diary.sources, r.name, true).length() > 0) safe.add(diary);
-                } catch (Exception ignored) { }
-            }
-            ds = safe;
-        }
+        List<Diary> ds = selectedDiaries(r, archive, privateTarget().isEmpty());
         if (ds.isEmpty()) return "";
 
         StringBuilder sb = new StringBuilder();
         sb.append("【你的日记摘录（你亲自写下的，也就是你的记忆）】\n");
         for (Diary d : ds) {
-            String body = d.content.length() > 600
-                    ? d.content.substring(0, 600) + "…" : d.content;
+            String body = DiaryMemory.excerpt(d.content, 600);
             sb.append("— ").append(d.date).append(" —\n").append(body).append("\n\n");
         }
         sb.append("日记摘录供回顾。当前情节以最新聊天记录明确的事实为准；")
@@ -1335,6 +1328,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChoices() {
+        if (navigator != null && !navigator.showingLatest()) return;
         if (choiceRow != null) msgContainer.removeView(choiceRow);
         choiceRow = null;
         int p = ReplyChoices.player(log);
@@ -1464,7 +1458,12 @@ public class MainActivity extends Activity {
             }
             speaker = null;
             if (!original.isEmpty()) {
-                for (Role role : turnCast) if (original.equals(role.name)) speaker = role;
+                // The member may have been renamed since the selected reply.
+                String speakerId = log.size() == player + 2
+                        ? ChatApi.string(log.get(player + 1), "speakerId") : "";
+                for (Role role : turnCast) {
+                    if (speakerId.isEmpty() ? original.equals(role.name) : speakerId.equals(role.uid)) speaker = role;
+                }
                 if (speaker == null) { toast("原发言成员已移除或静音"); return; }
             }
         }
@@ -2319,7 +2318,8 @@ public class MainActivity extends Activity {
     /** 两条日记是否同一篇（删除定位用）。Diary 没重写 equals，只能逐字段比。 */
     private static boolean sameDiary(Diary a, Diary b) {
         if (a == null || b == null) return false;
-        return TextUtils.equals(a.role, b.role)
+        return TextUtils.equals(a.ownerId, b.ownerId)
+                && TextUtils.equals(a.role, b.role)
                 && TextUtils.equals(a.date, b.date)
                 && TextUtils.equals(a.time, b.time)
                 && TextUtils.equals(a.fullMood(), b.fullMood())
@@ -2418,7 +2418,7 @@ public class MainActivity extends Activity {
             Role author = null;
             for (Role r : cast) if (r.name.equals(entry.role)) author = r;
             if (author == null || (!entry.ownerId.isEmpty() && !entry.ownerId.equals(author.uid))) { toast("原日记作者已移出群聊"); return; }
-            JSONArray lines = DiarySource.resolve(personalLog(author), entry.sources, entry.role, true);
+            JSONArray lines = DiarySource.resolve(personalLog(author), entry.sources, entry.role, true, author.uid);
             if (lines.length() == 0) { toast("没有原文关联，或聊天记录已变化"); return; }
             if (!rewrite) {
                 StringBuilder text = new StringBuilder();
@@ -2608,6 +2608,7 @@ public class MainActivity extends Activity {
                     } else {
                         cancelChat();
                         cancelDiary(archName());
+                        if (!retireMember(r)) { toast("无法读取日记，已保留原成员"); return; }
                         cast.remove(r);
                         appearance.removeMember(r.uid);
                         if (queuedSpeaker == r) queuedSpeaker = null;
@@ -2621,6 +2622,31 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    // Bind old diaries before freeing a name. Keep other members' progress and unknown fields.
+    private boolean retireMember(Role role) {
+        String id = archName();
+        String raw = prefs.getString("diary_" + id, "");
+        SharedPreferences.Editor edit = prefs.edit().remove("diaryAnchor_" + id + "_" + role.name);
+        try {
+            if (!raw.isEmpty()) {
+                JSONArray diaries = new JSONArray(raw);
+                boolean changed = false;
+                for (int i = 0; i < diaries.length(); i++) {
+                    JSONObject item = diaries.getJSONObject(i);
+                    if (role.name.equals(item.optString("role")) && ChatApi.string(item, "ownerId").isEmpty()) {
+                        item.put("ownerId", role.uid);
+                        changed = true;
+                    }
+                }
+                if (changed) edit.putString("diary_" + id, diaries.toString());
+            }
+        } catch (org.json.JSONException invalid) { return false; }
+        JSONObject styles = styles(id);
+        if (styles.remove(role.name) != null) edit.putString("diaryStyles_" + id, styles.toString());
+        edit.apply();
+        return true;
     }
 
     private void editRole(final int idx) {
@@ -2671,7 +2697,7 @@ public class MainActivity extends Activity {
                     r.persona = pEt.getText().toString().trim();
                     // 改名必须连带迁移日记归属与写日记锚点，
                     // 否则 recentDiaries 按名字精确匹配会找不到旧日记，角色像突然失忆。
-                    if (!oldName.equals(r.name)) migrateRoleName(oldName, r.name);
+                    if (!oldName.equals(r.name)) migrateRoleName(oldName, r.name, r.uid);
                     saveCast();
                     refreshCastBar();
                     renderLog();
@@ -2680,14 +2706,15 @@ public class MainActivity extends Activity {
     }
 
     /** 角色改名：本存档里旧名字的日记改挂到新名字，并迁移写日记锚点。 */
-    private void migrateRoleName(String oldName, String newName) {
+    private void migrateRoleName(String oldName, String newName, String uid) {
         if (TextUtils.isEmpty(oldName) || TextUtils.isEmpty(newName) || oldName.equals(newName)) return;
         String aid = archId(activeArch);
         List<Diary> all = readDiaries(aid);
         boolean changed = false;
         for (Diary d : all) {
-            if (oldName.equals(d.role) && (d.ownerId.isEmpty() || roleById(d.ownerId) != null)) {
+            if (oldName.equals(d.role) && (d.ownerId.isEmpty() || uid.equals(d.ownerId))) {
                 d.role = newName;
+                d.ownerId = uid;
                 changed = true;
             }
         }
@@ -3476,13 +3503,17 @@ public class MainActivity extends Activity {
                         removeDiaryAnchors(aid, edit);
                         JSONArray members = new JSONArray();
                         for (Role role : cast) {
-                            role.sinceDiary = 0;
-                            role.relation = GroupRelations.carry(role.relation, log, role.name, role.uid, memberIds(), true);
-                            members.put(role.toJson());
+                            Role copy = Role.from(role.toJson());
+                            copy.sinceDiary = 0;
+                            copy.relation = GroupRelations.carry(role.relation, log, role.name, role.uid, memberIds(), true);
+                            members.put(copy.toJson());
                         }
-                        edit.putString("cast_" + aid, members.toString())
-                                .putString("log_" + aid, "[]");
-                        chatStore.clear(aid, edit);
+                        edit.putString("cast_" + aid, members.toString());
+                        if (!chatStore.startFresh(aid, edit)) {
+                            toast("无法读取日记，已保留原聊天");
+                            return;
+                        }
+                        loadCast();
                         roundCursor = 0;
                         log.clear();
                         renderLog();

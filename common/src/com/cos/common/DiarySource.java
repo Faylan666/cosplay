@@ -49,6 +49,11 @@ public final class DiarySource {
 
     public static JSONArray transcript(List<JSONObject> log, int from, int end, String author, boolean group)
             throws JSONException {
+        return transcript(log, from, end, author, group, null);
+    }
+
+    static JSONArray transcript(List<JSONObject> log, int from, int end, String author,
+                                boolean group, String authorId) throws JSONException {
         JSONArray transcript = new JSONArray();
         for (int i = from; i < end; i++) {
             JSONObject entry = log.get(i);
@@ -59,7 +64,13 @@ public final class DiarySource {
             String speaker = name.isEmpty() ? (group ? "某人" : "我") : name;
             if ("user".equals(who)) speaker = "玩家";
             else if ("narrator".equals(who)) speaker = "旁白";
-            else if (name.equals(author)) speaker = "我";
+            else {
+                String speakerId = ChatApi.string(entry, "speakerId");
+                boolean own = authorId != null && !speakerId.isEmpty()
+                        ? authorId.equals(speakerId) : name.equals(author);
+                if (own) speaker = "我";
+                else if (name.equals(author)) speaker = "同名的另一位成员";
+            }
             transcript.put(new JSONObject().put("发言者", speaker).put("内容", content));
         }
         return transcript;
@@ -67,6 +78,11 @@ public final class DiarySource {
 
     public static JSONArray resolve(List<JSONObject> log, JSONArray refs, String author, boolean group)
             throws JSONException {
+        return resolve(log, refs, author, group, null);
+    }
+
+    public static JSONArray resolve(List<JSONObject> log, JSONArray refs, String author,
+                                    boolean group, String authorId) throws JSONException {
         JSONArray result = new JSONArray();
         if (refs == null) return result;
         // If A, B, A were recorded, deduplication attaches the last source to A.
@@ -81,7 +97,7 @@ public final class DiarySource {
             int from = ref.getInt("from"), end = ref.getInt("end");
             if (from < last || end <= from || end > log.size() ||
                     !digest(log, from, end).equals(ref.optString("digest"))) return new JSONArray();
-            JSONArray part = transcript(log, from, end, author, group);
+            JSONArray part = transcript(log, from, end, author, group, authorId);
             for (int j = 0; j < part.length(); j++) result.put(part.get(j));
             last = end;
         }

@@ -1,6 +1,7 @@
 package com.cos.common;
 
 import android.content.SharedPreferences;
+import java.util.HashSet;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -62,7 +63,17 @@ public final class ArchiveBackup {
             if ("diaryStyles".equals(key) || "relation".equals(key)) new JSONObject(raw);
             else validateEntries(new JSONArray(raw), key);
         }
-        if ("coss".equals(app)) validateEntries(file.getJSONArray("roles"), "群成员");
+        if ("coss".equals(app)) {
+            JSONArray roles = file.getJSONArray("roles");
+            validateEntries(roles, "群成员");
+            HashSet<String> ids = new HashSet<>();
+            for (int i = 0; i < roles.length(); i++) {
+                String uid = ChatApi.string(roles.getJSONObject(i), "uid");
+                // Old archives without IDs receive new IDs during loadCast.
+                if (!uid.isEmpty() && !ids.add(uid))
+                    throw new JSONException("群成员编号重复，无法区分私聊归属");
+            }
+        }
         return file;
     }
 
@@ -94,7 +105,16 @@ public final class ArchiveBackup {
 
     private static JSONArray storedArray(SharedPreferences prefs, String key) throws JSONException {
         String value = prefs.getString(key, "");
-        return value.isEmpty() ? new JSONArray() : new JSONArray(value);
+        return storedArray(value);
+    }
+
+    static JSONArray storedArray(String value) throws JSONException {
+        if (value.isEmpty()) return new JSONArray();
+        JSONTokener input = new JSONTokener(value);
+        JSONArray rows = new JSONArray(input);
+        if (input.nextClean() != 0) throw new JSONException("存档记录末尾含有多余数据");
+        for (int i = 0; i < rows.length(); i++) rows.getJSONObject(i);
+        return rows;
     }
 
     private static void validateEntries(JSONArray array, String field) throws JSONException {
