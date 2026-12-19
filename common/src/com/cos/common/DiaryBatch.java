@@ -28,6 +28,12 @@ public final class DiaryBatch {
         return !ChatApi.string(row, "content").trim().isEmpty();
     }
 
+    public static String pendingLabel(List<JSONObject> rows, int anchor, String uid) {
+        if (rows instanceof PagedChat && ((PagedChat) rows).paged()
+                && rows.size() - DiarySource.start(anchor, rows.size()) > 120) return "按批次查找待记消息";
+        return "待记 " + pending(rows, anchor, uid) + " 条";
+    }
+
     public static int pending(List<JSONObject> rows, int anchor, String uid) {
         Set<String> viewers = Collections.singleton(uid);
         int count = 0;
@@ -49,6 +55,8 @@ public final class DiaryBatch {
             int turn = 0;
             for (int i = cursor; i < stop; i++) {
                 JSONObject row = rows.get(i);
+                if (rows instanceof PagedChat && ((PagedChat) rows).broken())
+                    throw new JSONException("聊天页无法读取，未推进日记进度");
                 if (!include(row, viewers, uid)) continue;
                 boolean player = "user".equals(DiarySource.speakerRole(row));
                 if (indices.size() == limit) {

@@ -6,7 +6,8 @@ import java.util.*;
 /** Select excerpts from the already visibility-filtered transcript, never from unused variants. */
 public final class StoryRecall {
     public static final String ENABLED = "storyRecall";
-    private static final int LOOKBACK = 1200, LIMIT = 5;
+    public static final int LOOKBACK = 1200;
+    private static final int LIMIT = 5;
     private static final String[] ANCHORS = {"约定", "答应", "记得", "计划", "决定", "喜欢", "讨厌",
             "害怕", "承诺", "秘密", "不要再", "原谅", "分开", "和好", "取消", "改为"};
     private StoryRecall() {}

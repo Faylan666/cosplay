@@ -28,6 +28,10 @@ public final class StoryDialogs {
         ctx = dialogs.create().getContext();
     }
 
+    public void world() {
+        new WorldEditor(book, dialogs, log, members).show();
+    }
+
     public String memoryTitle() {
         int count = book.candidates(log, members).size();
         return count == 0 ? "长期记忆库" : "长期记忆库 · " + count + " 条待确认";
@@ -60,7 +64,7 @@ public final class StoryDialogs {
                     }
                     if (!timeline && i == 3) { review(pending); return; }
                     int index = i == 0 ? -1 : rows.length() + actions - 1 - i;
-                    JSONObject item = index < 0 ? new JSONObject() : rows.optJSONObject(index);
+                    JSONObject item = index < 0 ? (timeline ? book.current() : new JSONObject()) : rows.optJSONObject(index);
                     if (item != null) edit(timeline, index, item);
                 }).setNegativeButton("关闭", null).show();
     }
@@ -92,8 +96,12 @@ public final class StoryDialogs {
         String[] labels = new String[items.size()];
         for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).optString("text");
         dialogs.create().setTitle("选择原话，核对后保存").setItems(labels, (d, i) -> {
-            JSONObject item = timeline ? draft(labels[i]) : items.get(i);
-            if (!timeline) put(item, "text", "玩家原话：" + labels[i]);
+            JSONObject item = items.get(i);
+            if (timeline) {
+                JSONObject changes = WorldState.extract(labels[i]);
+                if (changes.length() == 0) put(changes, FIELDS[3], "玩家原话：" + labels[i]);
+                item = WorldState.merge(book.current(), changes);
+            } else put(item, "text", "玩家原话：" + labels[i]);
             edit(timeline, -1, item);
         })
                 .setNegativeButton("返回", (d, w) -> open(timeline)).show();

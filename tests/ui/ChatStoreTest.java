@@ -289,4 +289,171 @@ public class ChatStoreTest {
         } catch (JSONException expected) { }
         assertEquals(token, prefs.getString("log_a", null));
     }
+
+    @Test public void largeConversationLoadsOnePageAndKeepsEditsAcrossEviction() throws Exception {
+        int n = RuntimeEnvironment.getApiLevel() == 34 ? 10000 : 600;
+        List<JSONObject> original = sample(n);
+        original.get(12).put("content", "开场消息");
+        migrate("long", original);
+        PagedChat log = new PagedChat();
+        store.load("long", log);
+        assertTrue(log.paged());
+        assertEquals(n, log.size());
+        assertEquals(60, log.tailSize());
+        assertEquals(1, log.pagesRead());
+        assertEquals(0, log.cachedPages());
+        assertEquals(n - 2, ReplyChoices.player(log));
+        assertEquals(24, SceneAccess.recent(log, Arrays.asList("other"), "", n, 24).size());
+        DiaryBatch.pendingLabel(log, 0, null);
+        assertEquals(1, log.pagesRead());
+        System.out.println("SQLite " + n + " messages: startup reads " + log.pagesRead() + " page / "
+                + log.tailSize() + " messages");
+        log.bindWindow(5, 65);
+        JSONObject edited = log.get(12);
+        for (int i = 120; i < n; i += 60) log.get(i);
+        assertEquals(3, log.cachedPages());
+        assertSame(edited, log.get(12));
+        assertEquals(12, log.indexOf(edited));
+        edited.put("favorite", true).put("content", "校正后的开场消息");
+        store.update("long", log, edited);
+        log.bindWindow(n - 60, n);
+        assertEquals("校正后的开场消息", log.get(12).getString("content"));
+        assertTrue(log.get(12).getBoolean("favorite"));
+        for (int i = 0; i < 91; i++) {
+            log.add(ReplyChoices.line("user", "", "追加" + i));
+            log.add(ReplyChoices.line("char", "林", "答复" + i));
+            store.save("long", log, true);
+            assertTrue(log.tailSize() < 120);
+        }
+        assertTrue(ReplyChoices.choose(log, 1, Collections.singletonList(ReplyChoices.line("char", "林", "另一条回复"))));
+        store.save("long", log, true);
+        store.load("long", log);
+        assertEquals(n + 182, log.size());
+        assertEquals("另一条回复", log.get(n + 181).getString("content"));
+        assertTrue(ReplyChoices.choose(log, 0, null));
+        assertEquals("答复90", log.get(n + 181).getString("content"));
+        assertTrue(log.get(12).getBoolean("favorite"));
+        assertEquals("校正后的开场消息", log.get(12).getString("content"));
+        assertEquals(original.get(n / 2).toString(), log.get(n / 2).toString());
+    }
+
+    @Test public void relationshipCacheMatchesFullReplayAndSeparatesAudiences() throws Exception {
+        List<JSONObject> original = sample(604);
+        for (int i = 0; i < original.size(); i += 2) {
+            JSONObject user = original.get(i);
+            user.put("content", i % 14 == 0 ? "我讨厌你" : i % 4 == 0 ? "我会陪着你" : "你好");
+            if (i % 14 == 0) original.get(i+1).put("privateTo", "member");
+        }
+        migrate("relationship", original);
+        PagedChat log = new PagedChat();
+        store.load("relationship", log);
+        JSONObject base = new JSONObject();
+        List<String> all = Arrays.asList("member", "other");
+        for (boolean alternate : new boolean[] {false, true}) {
+            for (String direct : new String[] {"", "member"}) {
+                List<String> viewers = direct.isEmpty() ? all : Collections.singletonList(direct);
+                List<JSONObject> full = SceneAccess.relationshipView(original, viewers, direct);
+                List<JSONObject> scoped = SceneAccess.relationshipView(log, viewers, direct);
+                RoleState expected = GroupRelations.promptState(base, full, "林", "member", viewers, direct, alternate);
+                RoleState actual = GroupRelations.promptState(base, scoped, "林", "member", viewers, direct, alternate);
+                assertEquals(expected.snapshot().toString(), actual.snapshot().toString());
+                assertEquals(expected.reason, actual.reason);
+            }
+        }
+        assertEquals(2, log.checkpoints.size());
+        assertEquals(RoleState.evaluate(base, original, "林", false, false).snapshot().toString(),
+                RoleState.evaluate(base, log, "林", false, false).snapshot().toString());
+        int reads = log.pagesRead();
+        for (int i = 0; i < 24; i++) {
+            JSONObject user = ReplyChoices.line("user", "", i % 3 == 0 ? "我相信你" : "我讨厌你");
+            JSONObject reply = ReplyChoices.line("char", "林", "我们和好吧");
+            original.add(user); original.add(reply);
+            log.add(user); log.add(reply);
+            store.save("relationship", log, true);
+            assertEquals(RoleState.evaluate(base, original, "林", false, false).snapshot().toString(),
+                    RoleState.evaluate(base, log, "林", false, false).snapshot().toString());
+        }
+        assertEquals(reads, log.pagesRead());
+        JSONObject old = log.get(10).put("content", "我骗了你");
+        original.get(10).put("content", "我骗了你");
+        store.update("relationship", log, old);
+        assertTrue(log.checkpoints.isEmpty());
+        assertEquals(RoleState.evaluate(base, original, "林", false, false).snapshot().toString(),
+                RoleState.evaluate(base, log, "林", false, false).snapshot().toString());
+    }
+
+    @Test public void unreadablePageCannotOverwriteOriginalAndStaleMigrationCannotRebind() throws Exception {
+        PagedChat log = new PagedChat();
+        log.addAll(sample(320));
+        store.save("a", log, true);
+        writeOnWorker();
+        log.clear();
+        log.addAll(sample(320));
+        log.get(0).put("content", "不同的存档");
+        publish();
+        assertFalse(log.paged());
+        store.load("a", log);
+        assertTrue(log.paged());
+        String token = prefs.getString("log_a", "");
+        helper().getWritableDatabase().execSQL("UPDATE lines SET data='{' WHERE chat=? AND seq=1", new Object[]{token});
+        try {
+            DiaryBatch.plan(log, 0, log.size(), 20, "林", null, 1);
+            fail("a broken page must not become diary material");
+        } catch (JSONException expected) { assertTrue(expected.getMessage().contains("聊天页")); }
+        assertTrue(log.get(1).getString("content").contains("无法读取"));
+        assertTrue(store.unreadable("a"));
+        try { store.save("a", log, true); fail(); } catch (JSONException expected) {}
+        assertEquals(320, store.count("a"));
+    }
+
+    @Test public void pagedRetryReadsOldRowsBeforeReplacingThem() throws Exception {
+        List<JSONObject> expected = sample(423);
+        migrate("recovery", expected);
+        PagedChat log = new PagedChat();
+        store.load("recovery", log);
+        SQLiteDatabase db = helper().getWritableDatabase();
+        db.execSQL("CREATE TRIGGER block_writes BEFORE INSERT ON lines BEGIN SELECT RAISE(ABORT,'full'); END");
+        log.addAll(sample(10));
+        try {
+            store.save("recovery", log, true);
+            fail("expected failed tail write");
+        } catch (SQLiteException full) {
+            assertEquals(new JSONArray(expected).toString(), store.read("recovery").toString());
+        } finally {
+            db.execSQL("DROP TRIGGER block_writes");
+        }
+        log.addAll(sample(6));
+        expected.addAll(sample(10));
+        expected.addAll(sample(6));
+        store.save("recovery", log, true);
+        assertEquals(new JSONArray(expected).toString(), store.read("recovery").toString());
+    }
+
+    @Test public void backgroundReplaysAreReusableAndNeverPublishedAcrossArchives() throws Exception {
+        migrate("job", sample(380));
+        PagedChat log = new PagedChat();
+        store.load("job", log);
+        JSONObject base = new JSONObject();
+        for (boolean switchArchive : new boolean[] {false, true}) {
+            int[] callbacks = new int[2];
+            log.prepare(copy -> RoleState.evaluate(base, copy, "林", false, false),
+                    () -> callbacks[0]++, () -> callbacks[1]++);
+            if (switchArchive) store.load("other", log);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (callbacks[0] + callbacks[1] == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+                publish();
+            }
+            if (switchArchive) {
+                assertEquals(1, callbacks[1]);
+                assertTrue(log.checkpoints.isEmpty());
+                assertTrue(log.isEmpty());
+            } else {
+                assertEquals(1, callbacks[0]);
+                assertEquals(1, log.checkpoints.size());
+                RoleState.evaluate(base, log, "林", false, false);
+                assertEquals(1, log.pagesRead());
+            }
+        }
+    }
 }

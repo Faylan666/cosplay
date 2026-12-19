@@ -8,7 +8,8 @@ import java.util.regex.*;
 /** Archive-local story state. Only explicitly saved entries are sent to chat. */
 public final class StoryBook {
     static final String[] TYPES = {"人物", "共同经历", "重要约定", "临时记忆", "世界设定"};
-    static final String[] FIELDS = {"剧情日期", "剧情时间", "所在地点", "当前事件", "未完成事件", "后续约定"};
+    static final String[] FIELDS = {"剧情日期", "剧情时间", "所在地点", "当前事件", "未完成事件", "后续约定",
+            "人物状态", "随身物品", "环境与天气", "已完成事件"};
     final JSONArray memories, timeline;
     private final SharedPreferences prefs;
     private final String id;
@@ -23,6 +24,10 @@ public final class StoryBook {
     private JSONArray read(String key) {
         try { return new JSONArray(prefs.getString(key + "_" + id, "[]")); }
         catch (JSONException bad) { return new JSONArray(); }
+    }
+
+    JSONObject current() {
+        return WorldState.merge(timeline.optJSONObject(timeline.length() - 1), null);
     }
 
     void save() {
@@ -159,7 +164,8 @@ public final class StoryBook {
         }
         StringBuilder out = new StringBuilder();
         String event = describe(timeline.optJSONObject(timeline.length() - 1));
-        if (!event.isEmpty()) out.append("【最近确认的剧情节点】\n").append(event);
+        if (!event.isEmpty()) out.append("【当前世界状态 · 最近确认的剧情节点】\n").append(event)
+                .append("保持上述剧情时空和人物状态，除非最新对话明确改变。不要自行跳时、转场、让离场人物知情或重复已完成事件。\n");
         int n = 0;
         for (List<String> group : ranked.values()) for (String line : group) {
             if (n >= 6) break;

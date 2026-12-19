@@ -22,7 +22,7 @@ import java.util.List;
 
 /** Find the exact bound message even with duplicate text, avatar wrappers and private labels. */
 public final class ChatNavigator {
-    private static final int PAGE = 60;
+    private static final int PAGE = PagedChat.PAGE;
     public interface RenderPage { void draw(int from, int end); }
     public interface Save { void changed(JSONObject message) throws JSONException; }
     public interface Busy { boolean sending(); }
@@ -104,6 +104,7 @@ public final class ChatNavigator {
         first = Math.max(0, Math.min(requested, messages.size() - PAGE));
         int end = Math.min(messages.size(), first + PAGE);
         atEnd = end == messages.size();
+        if (messages instanceof PagedChat) ((PagedChat)messages).bindWindow(first, end);
         container.removeAllViews();
         if (first > 0) pageLink("查看更早消息", first, -PAGE / 2);
         render.draw(first, end);

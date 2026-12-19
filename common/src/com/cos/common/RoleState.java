@@ -304,19 +304,65 @@ public final class RoleState {
         return evaluate(base, log, name, group, alternate, "");
     }
 
+    static final class Checkpoint {
+        final int cursor;
+        final RoleState state;
+        Checkpoint(int cursor, RoleState state) { this.cursor = cursor; this.state = state; }
+    }
+
+    private RoleState copy() {
+        RoleState value = new RoleState(snapshot());
+        value.turns = turns;
+        value.reason = reason;
+        value.interactions = interactions;
+        value.lastPlan = lastPlan;
+        value.lastSpace = lastSpace;
+        value.lastPressure = lastPressure;
+        value.lastCare = lastCare;
+        value.lastHurt = lastHurt;
+        value.lastHurtCue = lastHurtCue;
+        return value;
+    }
+
     static RoleState evaluate(JSONObject base, List<JSONObject> log, String name, boolean group,
                               boolean alternate, String uid) {
         RoleState state = new RoleState(base);
         int after = Math.max(0, base.optInt("after"));
+        SceneAccess.Scoped scoped = log instanceof SceneAccess.Scoped ? (SceneAccess.Scoped) log : null;
+        PagedChat source = scoped != null ? scoped.log : log instanceof PagedChat ? (PagedChat) log : null;
+        int from = 0;
+        if (source != null && source.paged()) {
+            int cursor = ReplyChoices.player(log);
+            if (cursor < 0) return state;
+            String key = new JSONArray().put(base.toString()).put(name).put(uid).put(group)
+                    .put(scoped == null ? "" : scoped.scope).toString();
+            Checkpoint saved = source.checkpoints.get(key);
+            if (saved != null && saved.cursor <= cursor) {
+                from = saved.cursor;
+                state = saved.state.copy();
+            }
+            // Always leave the last, selectable turn outside the checkpoint.
+            if (from < cursor) {
+                replay(state, after, log, from, cursor, name, group, uid);
+                if (!source.broken()) source.checkpoints.put(key, new Checkpoint(cursor, state.copy()));
+            }
+            from = cursor;
+        }
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
+        return replay(state, after, log, from, end, name, group, uid);
+    }
+
+    private static RoleState replay(RoleState state, int after, List<JSONObject> log, int from, int end,
+                                    String name, boolean group, String uid) {
         String user = "";
         int addressLength = 0;
         boolean seen = false, first = false, addressed = false;
         StringBuilder replies = new StringBuilder();
         Set<String> speakers = new HashSet<>();
         JSONObject previous = null;
-        for (int i = 0; i <= end; i++) {
+        for (int i = from; i <= end; i++) {
             JSONObject line = i < end ? log.get(i) : null;
+            if (line != null && line.length() == 0) continue;
             if (line == null || isUser(line)) {
                 if (state.enabled && !state.locked && state.turns > after && replies.length() > 0) {
                     boolean direct = !group || (addressLength > 0 ? addressed
@@ -334,6 +380,7 @@ public final class RoleState {
                     speakers.clear();
                     for (int j = i + 1; j < end; j++) {
                         JSONObject next = log.get(j);
+                        if (next.length() == 0) continue;
                         if (isUser(next)) break;
                         if (!"narrator".equals(next.optString("who"))) speakers.add(next.optString("name"));
                     }

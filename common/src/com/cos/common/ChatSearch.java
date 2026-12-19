@@ -46,25 +46,41 @@ public final class ChatSearch {
                     ? ("user".equals(who) ? "我 · " : "") + SceneAccess.label(message)
                     : speaker;
         }
+
+        // Search results outlive the page cache. Retain only the label and excerpt.
+        Row(Row source, String snippet) {
+            message = null;
+            number = source.number;
+            favorite = source.favorite;
+            speaker = source.speaker;
+            label = source.label;
+            body = snippet;
+        }
     }
 
     static final class Hit {
         final Row row;
         final int offset, length;
+        private final int left;
         Hit(Row row, int offset, int length) {
             this.row = row;
             this.offset = offset;
             this.length = length;
+            int start = Math.max(0, offset - 16);
+            if (start > 0 && Character.isLowSurrogate(row.body.charAt(start))) start--;
+            left = start;
         }
 
-        private int start() {
-            int left = Math.max(0, offset - 16);
-            if (left > 0 && Character.isLowSurrogate(row.body.charAt(left))) left--;
-            return left;
+        Hit(Hit source) {
+            row = new Row(source.row, source.excerpt());
+            offset = source.offset;
+            length = source.length;
+            left = source.left;
         }
 
         String excerpt() {
-            int left = start(), right = Math.min(row.body.length(), left + 88);
+            if (row.message == null) return row.body;
+            int right = Math.min(row.body.length(), left + 88);
             if (right < row.body.length() && Character.isLowSurrogate(row.body.charAt(right))) right--;
             return (left > 0 ? "…" : "") + row.body.substring(left, right)
                     .replace('\n', ' ').replace('\r', ' ') + (right < row.body.length() ? "…" : "");
@@ -75,7 +91,7 @@ public final class ChatSearch {
             SpannableString text = new SpannableString(meta + "\n" + excerpt());
             text.setSpan(new RelativeSizeSpan(.82f), 0, meta.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (length > 0) {
-                int pos = meta.length() + 1 + offset - start() + (start() > 0 ? 1 : 0);
+                int pos = meta.length() + 1 + offset - left + (left > 0 ? 1 : 0);
                 text.setSpan(new StyleSpan(Typeface.BOLD), pos, Math.min(text.length(), pos + length),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
@@ -84,22 +100,31 @@ public final class ChatSearch {
     }
 
     static List<Hit> find(List<Row> rows, String keyword, String speaker, boolean favoritesOnly) {
+        return find(rows, keyword, speaker, favoritesOnly, null);
+    }
+
+    private static List<Hit> find(List<Row> rows, String keyword, String speaker, boolean favoritesOnly,
+                                  Set<String> names) {
         List<Hit> hits = new ArrayList<>();
         Pattern pattern = keyword.isEmpty() ? null : Pattern.compile(keyword,
                 Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         for (int i = rows.size() - 1; i >= 0; i--) {
             if (Thread.currentThread().isInterrupted()) break;
             Row row = rows.get(i);
+            if (names != null) names.add(row.speaker);
             if (favoritesOnly && !row.favorite || speaker != null && !speaker.equals(row.speaker)) continue;
-            if (pattern == null) hits.add(new Hit(row, 0, 0));
-            else {
-                Matcher match = pattern.matcher(row.body);
-                if (match.find()) hits.add(new Hit(row, match.start(), match.end() - match.start()));
-            }
+            Matcher match = pattern == null ? null : pattern.matcher(row.body);
+            if (match != null && !match.find()) continue;
+            Hit hit = match == null ? new Hit(row, 0, 0) : new Hit(row, match.start(), match.end() - match.start());
+            hits.add(names == null ? hit : new Hit(hit));
         }
         return hits;
     }
 
+    private final PagedChat paged;
+    private String[] options;
+    private final String playerName, mainName;
+    private final boolean group;
     private final List<Row> rows = new ArrayList<>();
     private ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AlertDialog dialog;
@@ -119,14 +144,18 @@ public final class ChatSearch {
 
     private ChatSearch(ChatControls.Dialogs dialogs, List<JSONObject> messages, String playerName,
                        String mainName, boolean group, boolean favoritesOnly, Jump jump) {
+        this.playerName = playerName;
+        this.mainName = mainName;
+        this.group = group;
+        paged = messages instanceof PagedChat && ((PagedChat)messages).paged() ? (PagedChat)messages : null;
         Set<String> speakers = new LinkedHashSet<>();
         speakers.add("全部发言");
-        for (JSONObject message : messages) {
+        if (paged == null) for (JSONObject message : messages) {
             Row row = new Row(message, rows.size() + 1, playerName, mainName, group);
             rows.add(row);
             speakers.add(row.speaker);
         }
-        String[] options = speakers.toArray(new String[0]);
+        options = speakers.toArray(new String[0]);
         AlertDialog.Builder builder = dialogs.create();
         Context context = builder.getContext();
         int pad = Math.round(12 * context.getResources().getDisplayMetrics().density);
@@ -178,7 +207,7 @@ public final class ChatSearch {
                     changed = true;
                 }
             }
-            if (changed || task != null) refresh();
+            if (paged != null || changed || task != null) refresh();
         });
         dialog.setOnDismissListener(d -> {
             revision++;
@@ -187,7 +216,8 @@ public final class ChatSearch {
         list.setOnItemClickListener((parent, view, position, id) -> {
             Hit hit = adapter.getItem(position);
             dialog.dismiss();
-            jump.open(hit.row.message, hit.offset, hit.length);
+            JSONObject target = paged == null ? hit.row.message : messages.get(hit.row.number - 1);
+            jump.open(target, hit.offset, hit.length);
         });
         speaker.setOnClickListener(v -> dialogs.create().setTitle("按发言者筛选")
                 .setSingleChoiceItems(options, selection, (d, index) -> {
@@ -212,17 +242,38 @@ public final class ChatSearch {
         String keyword = query.getText().toString().trim();
         String name = selection == 0 ? null : speaker.getText().toString();
         boolean starred = favorites.isChecked();
-        if (keyword.isEmpty()) {
+        if (paged == null && keyword.isEmpty()) {
             display(find(rows, keyword, name, starred), 0);
             return;
         }
         adapter.clear();
         status.setText("正在查找…");
+        PagedChat snapshot = paged == null ? null : paged.snapshot();
+        if (paged != null && options.length == 1) speaker.setEnabled(false);
         task = worker.submit(() -> {
-            List<Hit> hits = find(rows, keyword, name, starred);
-            if (!Thread.currentThread().isInterrupted()) query.post(() -> {
-                if (revision == version) display(hits, keyword.length());
-            });
+            try {
+                Set<String> names = new LinkedHashSet<>();
+                names.add("全部发言");
+                List<Row> source = snapshot == null ? rows : new AbstractList<Row>() {
+                    @Override public int size() { return snapshot.size(); }
+                    @Override public Row get(int i) {
+                        return new Row(snapshot.get(i), i + 1, playerName, mainName, group);
+                    }
+                };
+                List<Hit> hits = find(source, keyword, name, starred, snapshot == null ? null : names);
+                if (!Thread.currentThread().isInterrupted()) query.post(() -> {
+                    if (revision != version) return;
+                    if (snapshot != null) {
+                        options = names.toArray(new String[0]);
+                        speaker.setEnabled(true);
+                    }
+                    display(hits, keyword.length());
+                });
+            } catch (IllegalStateException unavailable) {
+                query.post(() -> {
+                    if (revision == version) status.setText("读取聊天失败，请重新打开存档");
+                });
+            }
         });
     }
 
@@ -234,7 +285,7 @@ public final class ChatSearch {
         adapter.notifyDataSetChanged();
         list.setSelection(0);
         if (!hits.isEmpty()) status.setText(hits.size() + " 条 · 从新到旧，点按定位");
-        else if (rows.isEmpty()) status.setText("当前存档还没有聊天记录");
+        else if (paged == null && rows.isEmpty()) status.setText("当前存档还没有聊天记录");
         else if (length == 0 && selection == 0 && favorites.isChecked())
             status.setText("还没有收藏，长按聊天消息即可收藏");
         else status.setText("没有匹配的消息，试试其他关键词或筛选条件");

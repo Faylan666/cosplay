@@ -27,7 +27,44 @@ public final class SceneAccess {
         return true;
     }
 
+    /** Walk backwards until we have enough visible messages for the prompt. */
+    public static List<JSONObject> recent(List<JSONObject> log, Collection<String> viewers, String direct,
+                                          int end, int limit) {
+        List<JSONObject> rows = new ArrayList<>();
+        for (int i = Math.min(end, log.size()) - 1; i >= 0 && rows.size() < limit; i--) {
+            JSONObject row = log.get(i);
+            if (visible(row, viewers, direct)) rows.add(row);
+        }
+        Collections.reverse(rows);
+        return rows;
+    }
+
+    static final class Scoped extends AbstractList<JSONObject> {
+        final PagedChat log;
+        final String scope;
+        final List<String> viewers;
+        final String direct;
+        final boolean turns;
+        Scoped(PagedChat log, Collection<String> viewers, String direct, boolean turns) {
+            this.log = log;
+            this.viewers = new ArrayList<>(viewers);
+            this.direct = direct;
+            this.turns = turns;
+            scope = new JSONArray().put(new JSONArray(this.viewers)).put(direct).put(turns).toString();
+        }
+        public int size() { return log.size(); }
+        public JSONObject get(int i) {
+            JSONObject line = log.get(i);
+            if (visible(line, viewers, direct)) return line;
+            if (turns && "user".equals(line.optString("who", line.optString("role"))))
+                return StoryBook.put(new JSONObject(), "who", "user");
+            return new JSONObject();
+        }
+    }
+
     public static List<JSONObject> view(List<JSONObject> log, Collection<String> viewers, String direct, boolean keepIndices) {
+        if (keepIndices && log instanceof PagedChat && ((PagedChat) log).paged())
+            return new Scoped((PagedChat) log, viewers, direct, false);
         List<JSONObject> result = new ArrayList<>();
         for (JSONObject m : log) {
             if (visible(m, viewers, direct)) result.add(m);
@@ -38,6 +75,8 @@ public final class SceneAccess {
 
     // Preserve the turn numbers used by manual relationship corrections without exposing hidden text.
     public static List<JSONObject> relationshipView(List<JSONObject> log, Collection<String> viewers, String direct) {
+        if (log instanceof PagedChat && ((PagedChat) log).paged())
+            return new Scoped((PagedChat) log, viewers, direct, true);
         List<JSONObject> result = new ArrayList<>();
         JSONObject placeholder = new JSONObject();
         try { placeholder.put("who", "user"); }

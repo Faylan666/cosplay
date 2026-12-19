@@ -17,7 +17,10 @@ public final class ReplyChoices {
     public static int player(List<JSONObject> log) {
         for (int i = log.size() - 1; i >= 0; i--) {
             JSONObject m = log.get(i);
-            if ("user".equals(m.optString("who", m.optString("role")))) return i;
+            if ("user".equals(m.optString("who", m.optString("role")))) {
+                if (log instanceof PagedChat) ((PagedChat)log).keepPlayer(i, m);
+                return i;
+            }
         }
         return -1;
     }

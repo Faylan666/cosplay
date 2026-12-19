@@ -29,6 +29,7 @@ import org.json.JSONObject;
 
 import com.cos.common.ArchiveBackup;
 import com.cos.common.ChatStore;
+import com.cos.common.PagedChat;
 import com.cos.common.ArchiveFiles;
 import com.cos.common.ArchiveRecovery;
 import com.cos.common.ArchiveSearch;
@@ -164,7 +165,7 @@ public class MainActivity extends Activity {
     /** 每次请求只带最近这么多条历史（存档仍保存全量）。 */
     private static final int HIST_WINDOW = 24;
 
-    private final List<JSONObject> log = new ArrayList<>();
+    private final List<JSONObject> log = new PagedChat();
 
     private LinearLayout msgContainer;
     private ScrollView scroll;
@@ -807,7 +808,7 @@ public class MainActivity extends Activity {
         newDialog().setTitle("查看谁的记忆？")
                 .setItems(names, (dialog, which) -> {
                     List<Diary> selected = selectedDiaries(cast.get(which), activeArch, false);
-                    List<JSONObject> shared = SceneAccess.view(log, presentIds(), "", false);
+                    List<JSONObject> shared = SceneAccess.recent(log, presentIds(), "", log.size(), promptWindow());
                     StringBuilder preview = new StringBuilder(new StoryBook(prefs, archName()).context(shared, false));
                     if (prefs.getBoolean(StoryRecall.ENABLED, false)) {
                         preview.append("以下剧情摘录按当前在场成员的共同可见范围预览，发言后会重新选取。\n")
@@ -1508,8 +1509,38 @@ public class MainActivity extends Activity {
         if (choiceRow != null) msgContainer.removeView(choiceRow);
         choiceRow = null;
         showTyping(who == null ? "" : who);
+        if (log instanceof PagedChat && ((PagedChat) log).paged()) {
+            List<String> viewers = chatViewers();
+            String target = privateTarget();
+            List<Role> speakers = speaker == null ? turnCast : java.util.Collections.singletonList(speaker);
+            List<JSONObject> bases = new ArrayList<>();
+            List<String> names = new ArrayList<>(), ids = new ArrayList<>();
+            for (Role role : speakers) {
+                bases.add(RoleState.read(role.relation.toString()));
+                names.add(role.name);
+                ids.add(role.uid);
+            }
+            final Role chosen = speaker;
+            final int cursor = nextCursor;
+            setSending(true);
+            ((PagedChat) log).prepare(copy -> {
+                List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
+                for (int i = 0; i < names.size(); i++)
+                    GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
+            }, () -> {
+                if (isCurrent(generation, aid))
+                    startTurn(chosen, turnCast, who, generation, aid, cursor, requestedSpeaker);
+            }, () -> preparationFailed(generation, aid));
+            return;
+        }
+        startTurn(speaker, turnCast, who, generation, aid, nextCursor, requestedSpeaker);
+    }
+
+    private void startTurn(Role speaker, List<Role> turnCast, String who, int generation, String aid,
+                           int nextCursor, Role requestedSpeaker) {
         try {
             JSONObject body = speaker == null ? buildStageBody(turnCast) : buildSpeakerBody(speaker, turnCast);
+            if (chatStore != null && chatStore.unreadable(aid)) throw new IllegalStateException("聊天读取失败");
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             chatRequest = request;
             setSending(true);
@@ -1520,10 +1551,19 @@ public class MainActivity extends Activity {
             new Thread(() -> runTurn(request, body, who, generation, aid, cursor,
                     orderRevision, requestedSpeaker, fallbackSpeaker, streamPreview)).start();
         } catch (Exception e) {
+            setSending(false);
             removeTyping();
             bubble("narrator", "", "⚠️ " + e.getMessage(), false);
             offerRetry();
         }
+    }
+
+    private void preparationFailed(int generation, String id) {
+        if (!isCurrent(generation, id)) return;
+        setSending(false);
+        removeTyping();
+        toast("聊天记录已变化或无法读取，请重试");
+        offerRetry();
     }
 
     private Role findMention(String text, List<Role> candidates) {
@@ -1799,13 +1839,18 @@ public class MainActivity extends Activity {
         return viewers;
     }
 
+    private int promptWindow() {
+        return HIST_WINDOW + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.LOOKBACK : 0);
+    }
+
     private JSONArray buildMessages(String extraSystem) throws Exception {
-        List<JSONObject> visible = SceneAccess.view(log, chatViewers(), privateTarget(), false);
+        int until = generatingChoice ? ReplyChoices.player(log) + 1 : log.size();
+        List<JSONObject> visible = SceneAccess.recent(log, chatViewers(), privateTarget(), until, promptWindow());
         JSONArray msgs = new JSONArray();
 
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
-        int end = generatingChoice ? ReplyChoices.player(visible) + 1 : visible.size();
+        int end = visible.size();
         sys.put("content", new StoryBook(prefs, archName()).context(visible, generatingChoice)
                 + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.summary(visible, end, HIST_WINDOW) : "")
                 + ReplyStyle.guidance(visible, end, true) + extraSystem);
@@ -2244,7 +2289,7 @@ public class MainActivity extends Activity {
                 "\u5bfc\u51fa\u65e5\u8bb0\uff08txt\uff09",
                 "\u53d1\u8a00\u6a21\u5f0f\uff1a" + (roundRobin ? "\u9010\u8f6e" : "\u53f0\u524d") + "\uff08\u70b9\u6b64\u5207\u6362\uff09",
                 "预览发送给模型的记忆",
-                stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风",
+                stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
                 "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0"
         };
         newDialog()
@@ -2266,6 +2311,7 @@ public class MainActivity extends Activity {
                         stories.open(which == 7);
                     else if (which == 8) diaryCalendar();
                     else if (which == 9) chooseStyle();
+                    else if (which == 10) stories.world();
                     else confirmClearDiaries();
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))
@@ -2484,8 +2530,8 @@ public class MainActivity extends Activity {
         final String[] names = new String[cast.size()];
         for (int i = 0; i < cast.size(); i++) {
             Role role = cast.get(i);
-            int pending = DiaryBatch.pending(log, diaryAnchor(archName(), role.name), role.uid);
-            names[i] = role.name + " · 待记 " + pending + " 条";
+            String pending = DiaryBatch.pendingLabel(log, diaryAnchor(archName(), role.name), role.uid);
+            names[i] = role.name + " · " + pending;
         }
         newDialog()
                 .setTitle("谁写日记？")

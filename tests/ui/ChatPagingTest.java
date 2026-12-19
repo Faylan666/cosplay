@@ -141,7 +141,6 @@ public class ChatPagingTest {
         ChatStore store = (ChatStore) field(app, "chatStore");
         Field helper = ChatStore.class.getDeclaredField("database");
         helper.setAccessible(true);
-        ((SQLiteOpenHelper) helper.get(store)).close();
         assertEquals(2100, messages.size());
         assertTrue(box.getChildCount() <= 63);
         assertTrue(root.findViewWithTag(messages.get(2099)).getGlobalVisibleRect(new Rect()));
@@ -155,5 +154,24 @@ public class ChatPagingTest {
         find(root, TextView.class, "回到最新").performClick();
         draw(root);
         assertSame(box, ((View)field(app, "choiceRow")).getParent());
+        // Run the actual disk-backed search and navigate outside the cached window.
+        assertTrue(((com.cos.common.PagedChat)messages).paged());
+        ((TextView)field(app, "titleView")).performLongClick();
+        draw(root);
+        results = ShadowAlertDialog.getLatestAlertDialog();
+        list = find(results.getWindow().getDecorView(), ListView.class, null);
+        find(results.getWindow().getDecorView(), EditText.class, null).setText("第3句");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (list.getCount() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+            draw(root);
+        }
+        assertEquals(1, list.getCount());
+        list.performItemClick(null, 0, 0);
+        draw(root);
+        old = root.findViewWithTag(messages.get(3));
+        assertTrue(old.getGlobalVisibleRect(new Rect()));
+        assertEquals(1, ((Spanned)old.getText()).getSpans(0, old.length(), BackgroundColorSpan.class).length);
+        ((SQLiteOpenHelper) helper.get(store)).close();
     }
 }

@@ -29,6 +29,7 @@ import org.json.JSONObject;
 
 import com.cos.common.ArchiveBackup;
 import com.cos.common.ChatStore;
+import com.cos.common.PagedChat;
 import com.cos.common.ArchiveFiles;
 import com.cos.common.ArchiveRecovery;
 import com.cos.common.ArchiveSearch;
@@ -161,7 +162,7 @@ public class MainActivity extends Activity {
     /** 每次请求只带最近这么多条历史（存档仍保存全量）。 */
     private static final int HIST_WINDOW = 24;
 
-    private final List<JSONObject> history = new ArrayList<>();
+    private final List<JSONObject> history = new PagedChat();
     private ChatApi.Request chatRequest;
     private ChatApi.Request diaryRequest;
     private String diaryTarget;
@@ -885,17 +886,41 @@ public class MainActivity extends Activity {
         choiceRow = null;
         makeTypingRow();
         scrollToBottom();
+        if (history instanceof PagedChat && ((PagedChat) history).paged()) {
+            JSONObject base = relation(slotIndex);
+            String name = slotName(slotIndex);
+            setSending(true);
+            ((PagedChat) history).prepare(copy -> RoleState.evaluate(base, copy, name, false, alternate),
+                    () -> {
+                        if (isCurrent(generation, sid)) startTurn(slotIndex, generation, sid);
+                    }, () -> preparationFailed(generation, sid));
+            return;
+        }
+        startTurn(slotIndex, generation, sid);
+    }
+
+    private void startTurn(int slotIndex, int generation, String sid) {
         try {
             JSONObject body = buildChatBody(slotIndex);
+            if (chatStore != null && chatStore.unreadable(sid)) throw new IllegalStateException("聊天读取失败");
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             chatRequest = request;
             setSending(true);
             new Thread(() -> streamCompletion(request, body, generation, sid)).start();
         } catch (Exception e) {
+            setSending(false);
             removeTyping();
             addBubble("⚠️ " + e.getMessage());
             offerRetry();
         }
+    }
+
+    private void preparationFailed(int generation, String id) {
+        if (!isCurrent(generation, id)) return;
+        setSending(false);
+        removeTyping();
+        toast("聊天记录已变化或无法读取，请重试");
+        offerRetry();
     }
 
     private void addMessage(String role, String content) {
@@ -1385,8 +1410,8 @@ public class MainActivity extends Activity {
     private void showDiaryMenu() {
         String id = slotId(activeSlot);
         ChatApi.Request running = id.equals(diaryTarget) ? diaryRequest : null;
-        int pending = DiaryBatch.pending(history, diaryAnchor(id), null);
-        String write = "现在写一篇 · 待记 " + pending + " 条，每篇最多 " + diarySpan() + " 条";
+        String pending = DiaryBatch.pendingLabel(history, diaryAnchor(id), null);
+        String write = "现在写一篇 · " + pending + "，每篇最多 " + diarySpan() + " 条";
 
         StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, slotId(activeSlot)), this::newDialog, history);
         newDialog()
@@ -1397,7 +1422,7 @@ public class MainActivity extends Activity {
                         "\u4ece\u6587\u4ef6\u5bfc\u5165\u65e5\u8bb0",
                         "\u5bfc\u51fa\u65e5\u8bb0\uff08txt\uff09",
                         "预览发送给模型的记忆",
-                        stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风",
+                        stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
                         "\u6e05\u7a7a\u672c\u5b58\u6863\u65e5\u8bb0"
                 }, (d, which) -> {
                     if (which == 0) viewDiaries();
@@ -1415,6 +1440,7 @@ public class MainActivity extends Activity {
                         stories.open(which == 6);
                     else if (which == 7) diaryCalendar();
                     else if (which == 8) chooseStyle();
+                    else if (which == 9) stories.world();
                     else clearDiaries();
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))

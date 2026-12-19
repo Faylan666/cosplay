@@ -73,7 +73,7 @@ final class MemoryRules {
                 : "手动或旧版记录";
     }
 
-    private static boolean shared(JSONObject message, Collection<String> members) {
+    static boolean shared(JSONObject message, Collection<String> members) {
         if (message.has("privateTo") || message.optBoolean("limitedAudience")) return false;
         return !message.has("audience") || members != null && SceneAccess.visible(message, members, "");
     }
