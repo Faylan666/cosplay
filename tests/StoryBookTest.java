@@ -44,6 +44,14 @@ public final class StoryBookTest {
         check(context.contains("锁定项") && context.contains("人物：花生过敏") && !context.contains("经历3")
                 && !context.contains("上次逛街") && context.contains("家里"), "priority, relevance, cap and latest event");
         check(new StoryBook(prefs, "b").context(log, false).isEmpty(), "archive isolation");
+        JSONObject privateTurn = ReplyChoices.line("user", "", "私事甲，花生过敏注意什么？");
+        SceneAccess.stamp(privateTurn, new JSONArray().put("a"), "a");
+        List<JSONObject> dm = Collections.singletonList(privateTurn);
+        String personal = book.chatContext(dm, false, "a");
+        check(personal.contains("人物：花生过敏") && !personal.contains("私事甲")
+                && !book.chatContext(dm, false, "b").contains("人物：花生过敏")
+                && !book.context(dm, false).contains("人物：花生过敏"),
+                "only the recipient can use their private query to rank shared memory");
         values.put("relation_a",new JSONObject().put("trust", 72).put("mood", "期待").toString());
         values.put("cast_a",new JSONArray().put(new JSONObject().put("name","乙")
                 .put("relation", new JSONObject().put("trust", 36))).toString());

@@ -14,6 +14,15 @@ public final class ReplyQuality {
     private static final Pattern ROLE_TAG = Pattern.compile("(?m)^\\s*(?:【[^】\\n]{1,60}】|(?:玩家|用户|旁白|助手|user|assistant|system)\\s*[:：])", Pattern.CASE_INSENSITIVE);
     private static final Pattern PERSONA = Pattern.compile("(?:绝不|从不|不会|禁止|不能)(?:主动)?(?:说|喊|使用|称呼|叫)?[「“\"]([^」”\"\\n]{1,30})[」”\"]");
 
+    private static final Pattern DENIAL = Pattern.compile(
+            "我(?:这边|也|都|真|还真|确实|完全|根本|是|本人|从来|之前){0,3}(?:不知道|不清楚|不记得|没听|没印象)"
+            + "|没人(?:告诉我|跟我说|跟我提)|没听(?:人|谁)(?:说|提)");
+    private static final Pattern ABOUT_RECORD = Pattern.compile(
+            "群里.{0,6}(?:没提|没说|没有|没聊)|群聊记录|群里.{0,5}记录");
+    private static final Pattern ABOUT_KNOWLEDGE = Pattern.compile(
+            "你们?(?:还|都|到底|也)?(?:知道|记得|听说|听过|清楚).{0,100}[吗么？?]");
+    private static final Pattern QUOTED = Pattern.compile("[「“]([^」”「“\n]{2,48})[」”]");
+
     static boolean character(JSONObject message) {
         String who = message.optString("who", message.optString("role"));
         return "assistant".equals(who) || "char".equals(who);
@@ -66,6 +75,14 @@ public final class ReplyQuality {
         List<String> hints = new ArrayList<>();
         String recentPlayer = "";
         boolean duplicate = false, gesture = false, perspective = false;
+        // Never consult excluded messages to decide if a public speaker privately knows a fact.
+        boolean denial = actor.audience != null && DENIAL.matcher(text).find();
+        boolean repeatedQuote = false;
+        List<String> quotes = new ArrayList<>();
+        if (denial) {
+            Matcher quoted = QUOTED.matcher(text);
+            while (quotes.size() < 5 && quoted.find()) quotes.add(quoted.group(1));
+        }
         Set<String> actions = new HashSet<>();
         Matcher action = ACTION.matcher(text);
         while (action.find()) {
@@ -77,7 +94,13 @@ public final class ReplyQuality {
             JSONObject m = log.get(i);
             if (!actor.visible(m)) continue;
             if ("user".equals(m.optString("who", m.optString("role")))) {
-                if (recentPlayer.isEmpty()) recentPlayer = ChatApi.string(m, "content");
+                String line = ChatApi.string(m, "content");
+                if (recentPlayer.isEmpty()) recentPlayer = line;
+                else if (!quotes.isEmpty() && !repeatedQuote) {
+                    String prior = cut(line, 2000);
+                    if (!prior.contains("?") && !prior.contains("？"))
+                        for (String quote : quotes) if (prior.contains(quote)) { repeatedQuote = true; break; }
+                }
                 continue;
             }
             if (!character(m)) continue;
@@ -89,6 +112,11 @@ public final class ReplyQuality {
             Matcher prior = ACTION.matcher(before);
             while (prior.find()) if (actions.contains(prior.group(1).trim())) gesture = true;
         }
+        if (repeatedQuote)
+            hints.add("回复复述了玩家之前提过的原话，又表示不知情，请核对是否自相矛盾。");
+        else if (denial && actor.direct.isEmpty() && (ABOUT_RECORD.matcher(text).find()
+                || ABOUT_KNOWLEDGE.matcher(cut(recentPlayer, 1000)).find()))
+            hints.add("群聊记录可能不完整，请核对角色是否真的不知情。只想说明群里没提过时，可省略个人判断。");
         if (duplicate) hints.add("与近期回复一致，试试换一种说法。");
         if (gesture) hints.add("括号动作重复，可删去或换个动作。");
         if (perspective) hints.add("动作中的「我」可能指错人，请核对角色视角。");

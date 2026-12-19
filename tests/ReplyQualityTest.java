@@ -65,5 +65,28 @@ public final class ReplyQualityTest {
             throw new AssertionError("allowed old round");
         } catch (JSONException expected) {}
         check(true, "stale round refused");
+        JSONObject question = line("user", "", "你知道备用地点吗？", "", "m", "b");
+        JSONObject denial = line("assistant", "梅", "群里没提过，我确实不知道。", "", "m", "b");
+        String unchanged = denial.toString();
+        List<String> publicHints = ReplyQuality.check(Arrays.asList(question, denial), 1, groupRole, "");
+        check(publicHints.size() == 1 && publicHints.get(0).contains("群聊记录") && unchanged.equals(denial.toString()),
+                "public knowledge warning is advisory only");
+        JSONObject hiddenFact = line("user", "", "备用地点是「北门」。", "m", "m");
+        JSONObject quoted = line("assistant", "梅", "「北门」我都没听人提过。", "", "m", "b");
+        check(ReplyQuality.check(Arrays.asList(hiddenFact, question, quoted), 2, groupRole, "")
+                        .equals(ReplyQuality.check(Arrays.asList(question, quoted), 1, groupRole, "")),
+                "hidden private fact cannot change public review");
+        JSONObject askPrivate = line("user", "", "你还记得备用地点吗？", "m", "m");
+        JSONObject quotePrivate = line("assistant", "梅", "「北门」我都没听人提过。", "m", "m");
+        Actor personal = Actor.group(quotePrivate, "m", "梅", "", "");
+        hints = ReplyQuality.check(Arrays.asList(hiddenFact, askPrivate, quotePrivate), 2, personal, "");
+        check(hints.size() == 1 && hints.get(0).contains("自相矛盾"), "repeated answer followed by denial");
+        check(ReplyQuality.check(Arrays.asList(askPrivate, quotePrivate), 1, personal, "").isEmpty(),
+                "no implicit knowledge without a visible fact");
+        JSONObject cautious = line("assistant", "梅", "这事群里还没提过。", "", "m", "b");
+        check(ReplyQuality.check(Arrays.asList(question, cautious), 1, groupRole, "").isEmpty(),
+                "scoped uncertainty is allowed");
+        check(ReplyQuality.check(Arrays.asList(question, denial), 1, role, "").isEmpty(),
+                "no group-specific hints in solo chat");
     }
 }

@@ -1116,12 +1116,12 @@ public class MainActivity extends Activity {
             sysBuf.append("2. 旁白通常 1~2 句，不必每轮都写。\n");
             sysBuf.append("3. 主角台词占主体，客串角色通常不超过一个。\n");
             sysBuf.append("4. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
-            sysBuf.append(new StoryBook(prefs, slotId(slotIndex)).context(history, generatingChoice));
             if (prefs.getBoolean(StoryRecall.ENABLED, false))
                 sysBuf.append(StoryRecall.summary(history, end, HIST_WINDOW));
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
+            sysBuf.append(new StoryBook(prefs, slotId(slotIndex)).context(history, generatingChoice));
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
@@ -1780,20 +1780,20 @@ public class MainActivity extends Activity {
         List<Diary> entries = selectedMemory(idx);
         if (entries.isEmpty()) return "";
         StringBuilder sb = new StringBuilder("【你的日记摘录（你亲自写下的，也就是你的记忆）】\n");
-        for (int i = entries.size() - 1; i >= 0; i--) {
-            Diary d = entries.get(i);
+        for (Diary d : entries) {
             sb.append("— ").append(d.date).append(" —\n")
                     .append(DiaryMemory.excerpt(d.content, 600)).append("\n\n");
         }
-        sb.append("日记摘录供回顾。当前情节以最新聊天记录明确的事实为准；")
+        sb.append("日记按保存顺序排列，同一件事以后来的明确更正为准。当前情节以最新聊天记录明确的事实为准。")
           .append("若日记里的状态与聊天冲突，以聊天为准。日记里的计划不能当成已经发生。\n");
         return sb.toString();
     }
 
     private void showMemoryPreview() {
-        String block = new StoryBook(prefs, slotId(activeSlot)).context(history, false) + buildMemoryBlock(activeSlot);
+        String block = buildMemoryBlock(activeSlot);
         if (prefs.getBoolean(StoryRecall.ENABLED, false))
             block += StoryRecall.summary(history, history.size(), HIST_WINDOW);
+        block += new StoryBook(prefs, slotId(activeSlot)).context(history, false);
         newDialog().setTitle("发送给模型的记忆预览")
                 .setMessage(block.isEmpty() ? "当前设置下没有会发送的记忆" : block)
                 .setPositiveButton("关闭", null)

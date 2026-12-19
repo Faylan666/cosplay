@@ -840,7 +840,7 @@ public class MainActivity extends Activity {
             String body = DiaryMemory.excerpt(d.content, 600);
             sb.append("— ").append(d.date).append(" —\n").append(body).append("\n\n");
         }
-        sb.append("日记摘录供回顾。当前情节以最新聊天记录明确的事实为准；")
+        sb.append("日记按保存顺序排列，同一件事以后来的明确更正为准。当前情节以最新聊天记录明确的事实为准。")
           .append("若日记里的状态与聊天冲突，以聊天为准。日记里的计划不能当成已经发生。\n\n");
         return sb.toString();
     }
@@ -1366,6 +1366,8 @@ public class MainActivity extends Activity {
         for (JSONObject line : turn) {
             SceneAccess.stamp(line, audience, direct);
             try {
+                if (direct.isEmpty() && (source.optBoolean("limitedAudience") || audience.length() < cast.size()))
+                    line.put("limitedAudience", true);
                 if (source.has("privateName")) line.put("privateName", source.optString("privateName"));
                 for (Role member : cast) {
                     if (member.name.equals(line.optString("name"))) {
@@ -1845,15 +1847,17 @@ public class MainActivity extends Activity {
 
     private JSONArray buildMessages(String extraSystem) throws Exception {
         int until = generatingChoice ? ReplyChoices.player(log) + 1 : log.size();
-        List<JSONObject> visible = SceneAccess.recent(log, chatViewers(), privateTarget(), until, promptWindow());
+        String direct = privateTarget();
+        List<JSONObject> visible = SceneAccess.recent(log, chatViewers(), direct, until, promptWindow());
         JSONArray msgs = new JSONArray();
 
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
         int end = visible.size();
-        sys.put("content", new StoryBook(prefs, archName()).context(visible, generatingChoice)
+        sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
                 + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.summary(visible, end, HIST_WINDOW) : "")
-                + ReplyStyle.guidance(visible, end, true) + extraSystem);
+                + new StoryBook(prefs, archName()).chatContext(visible, generatingChoice, direct)
+                + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
         ReplyStyle style = new ReplyStyle();
         for (int i = Math.max(0, end - HIST_WINDOW); i < end; i++) {
@@ -1876,12 +1880,15 @@ public class MainActivity extends Activity {
             // 只作用于角色/旁白，用户自己说的话一律保留。
             if (!isUser && dropWholeTurn(o.optString("content", ""), sanLevel)) continue;
             JSONObject m = new JSONObject();
-            if ("user".equals(who)) {
+            // Mark only earlier visible lines. Never save prompt labels to the transcript.
+            String channel = i == end - 1 && isUser ? "" : SceneAccess.channel(o);
+            if (isUser) {
                 m.put("role", "user");
-                m.put("content", ChatPerspective.PLAYER_PREFIX + body);
+                String reminder = i == end - 1 ? ChatPerspective.knowledgeReminder(body, !direct.isEmpty()) : "";
+                m.put("content", channel + ChatPerspective.PLAYER_PREFIX + body + reminder);
             } else {
                 m.put("role", "assistant");
-                m.put("content", (TextUtils.isEmpty(nm) ? "旁白" : nm) + "：" + body);
+                m.put("content", channel + (TextUtils.isEmpty(nm) ? "旁白" : nm) + "：" + body);
             }
             msgs.put(m);
         }
@@ -2030,13 +2037,17 @@ public class MainActivity extends Activity {
         if (!chatViewers().contains(r.uid))
             throw new IllegalStateException("私聊对象与发言人不一致");
         StringBuilder sb = new StringBuilder();
-        sb.append("你正在一个多人聊天的群里，现在轮到你说话。\n");
-        sb.append("群里的人：");
-        for (int i = 0; i < turnCast.size(); i++) {
-            if (i > 0) sb.append("、");
-            sb.append(turnCast.get(i).name);
+        boolean direct = !privateTarget().isEmpty();
+        if (direct) {
+            sb.append("你是").append(r.name).append("，正在和玩家单独私聊，只有你能回复。\n\n");
+        } else {
+            sb.append("你正在一个多人聊天的群里，现在轮到你说话。\n群里的人：");
+            for (int i = 0; i < turnCast.size(); i++) {
+                if (i > 0) sb.append("、");
+                sb.append(turnCast.get(i).name);
+            }
+            sb.append("\n\n");
         }
-        sb.append("\n\n");
         final int archive = activeArch;
         List<JSONObject> interaction = SceneAccess.relationshipView(log, chatViewers(), privateTarget());
         String[] settings = settingsFor(java.util.Collections.singletonList(r));
@@ -2049,19 +2060,15 @@ public class MainActivity extends Activity {
         sb.append(settings[3]).append("\n\n");
         sb.append(GroupRelations.promptState(r.relation, interaction, r.name, r.uid,
                 chatViewers(), privateTarget(), generatingChoice).prompt(r.name));
-        if (!privateTarget().isEmpty()) sb.append("本轮是玩家与你的私聊，只有你能回复。\n");
-        else sb.append("只根据在场成员共同可见的记录接话，不猜测离场期间或私下发生的事。\n");
         String mem = buildMemoryBlock(r, archive);
         if (!TextUtils.isEmpty(mem)) sb.append(mem);
         sb.append("【对话记录的格式说明】\n");
-        sb.append("下面的历史里，每一句都是「说话人：内容」的格式，例如 ");
-        sb.append(!turnCast.isEmpty() ? turnCast.get(0).name : "角色").append("：你好啊。\n");
-        sb.append('\n');
+        sb.append("旧消息按「【渠道】说话人：内容」记录，无渠道标签的消息同样以开头署名为准。\n\n");
         sb.append("要求：\n");
         sb.append("1. 只以「").append(r.name).append("」的身份说话，不要扮演其他人。\n");
         sb.append("2. 只输出你这一句的内容本身，不要再加「").append(r.name).append("：」前缀（系统会自动加上）。\n");
-        sb.append("3. 如果用户点名找了其他人，你可以不接话，或只说一句插话。\n");
-        sb.append("4. 口语化、简短自然，像群里真人聊天。\n");
+        sb.append("3. 口语化、简短自然。\n");
+        if (!direct) sb.append("4. 如果用户点名找了其他人，你可以不接话，或只说一句插话。\n");
         sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1)));
 
         JSONArray msgs = buildMessages(sb.toString());
@@ -2119,7 +2126,7 @@ public class MainActivity extends Activity {
         sb.append("3. 内容里可以直接包含动作与心理描写，口语化，简短。\n");
         sb.append("4. 不要输出任何解释、标题或额外文字，只输出这些行。\n");
         sb.append("5. 发言人必须是上面列出的角色、场景中出现的人物、或者「旁白」。\n");
-        sb.append("6. 历史记录里每句都是「发言者：内容」。\n");
+        sb.append("6. 历史记录里的发言者写在内容前，可能带有群聊标签。\n");
         sb.append("7. 如果用户点名了某个角色，优先让他接话。\n");
         for (Role role : cast) {
             if (!turnCast.contains(role)) sb.append("角色「").append(role.name).append("」暂不发言。\n");

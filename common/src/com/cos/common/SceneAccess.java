@@ -27,6 +27,13 @@ public final class SceneAccess {
         return true;
     }
 
+    /** Applied only after visibility filtering. Keep member IDs and audience lists local. */
+    public static String channel(JSONObject visibleLine) {
+        if (visibleLine.has("privateTo")) return "【私聊】";
+        if (visibleLine.optBoolean("limitedAudience")) return "【群聊·你在场】";
+        return visibleLine.has("audience") ? "【群聊】" : "";
+    }
+
     /** Walk backwards until we have enough visible messages for the prompt. */
     public static List<JSONObject> recent(List<JSONObject> log, Collection<String> viewers, String direct,
                                           int end, int limit) {
