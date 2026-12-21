@@ -1,0 +1,61 @@
+# cos / coss
+
+[简体中文](README.md) · **English** · [Changelog (Chinese)](CHANGELOG.md) · [Latest release](https://github.com/Faylan666/cosplay/releases/latest)
+
+## Overview
+
+cos and coss are native Android apps for AI roleplay, written in Java. Create a character, define the setting, and continue the story across sessions. Both apps work with DeepSeek and services that support the OpenAI-compatible `/chat/completions` endpoint.
+
+| Download | Chat mode |
+|---|---|
+| [cos.apk](https://github.com/Faylan666/cosplay/releases/latest/download/cos.apk) | One-on-one conversations with a character |
+| [coss.apk](https://github.com/Faylan666/cosplay/releases/latest/download/coss.apk) | Group chats with turn-taking, `@mentions`, and private conversations |
+
+## Quick start
+
+1. Install either APK on Android 6.0 or later. You can install both on the same device. The interface is in Chinese.
+2. Open Settings (设置) and enter your own API key. The defaults are `https://api.deepseek.com/v1` and `deepseek-chat`. For another provider, change both the base URL and model name.
+3. Create a save (存档), set up or import a character profile (人设), and send your first message.
+
+## Highlights
+
+- **Diaries and memory.** Characters can write diary entries from conversations. Pin or exclude entries and preview what the model will receive.
+- **World state.** Track the story’s date, location, items, and unfinished plans under 日记 → 世界状态.
+- **Story branches.** Long-press a message to try a different choice in a separate save. Branches omit later messages, diaries, long-term memories, and the timeline.
+- **Local saves.** Search and bookmark messages, browse older pages, and export backups in JSON or compressed JSON.GZ format.
+
+## Build from source
+
+Install Bash, a JDK (21 recommended), Python 3, Android SDK Platform 34, and Build Tools 34.0.0. From the repository root, substitute your SDK path and run the following commands.
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+bash build.sh cos
+bash build.sh coss
+```
+
+The script produces `cos.apk` and `coss.apk` in the repository root without Gradle. The [developer guide (Chinese)](docs/DEVELOPMENT.md) covers signing, test dependencies, and storage.
+
+## Known limitations
+
+- Regular chat includes up to 24 recent visible messages. Optional story recall (动态剧情回顾) searches up to 1,200 earlier visible messages for up to five excerpts. It is off by default. Excerpts can miss details, and models can misremember events.
+- In coss, characters in the same save share the long-term memory library and world state. Keep private facts out of these shared fields.
+- Published APKs use a debug signing key. A build signed with another key cannot replace an existing installation directly. Export a backup outside the app before uninstalling. Uninstalling removes local saves and recovery copies.
+
+## Third-party APIs and data
+
+Chats and diaries are stored locally. When generating replies, diary entries, or rewrites, the app sends relevant context to the configured provider. This can include character and player profiles, messages, diary excerpts, long-term memories, and world state. **Private chats limit what characters can see. The model provider still receives the relevant private messages.**
+
+Use a trusted HTTPS endpoint. Keep API keys and backups private. The app lock does not encrypt stored data or exports. Your provider sets its own pricing, retention policies, and terms. Check generated details against the original conversation before saving important information.
+
+## Roadmap
+
+These are proposed improvements with no scheduled release dates.
+
+- Make it easier to trace recalled facts to their sources and correct outdated memories.
+- Speed up search, backup, and recovery for large saves.
+- Automate builds and regression tests for both apps.
+
+## License
+
+The source code and documentation use the [MIT License](LICENSE). Third-party dependencies, assets, and user-imported content remain subject to their respective licenses.

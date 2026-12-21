@@ -1,0 +1,72 @@
+# 开发指南
+
+[返回首页](../README.md) · [更新日志](../CHANGELOG.md)
+
+## 目录结构
+
+两个应用均使用 Java 实现，使用仓库内的脚本构建，无需 Gradle。构建后，APK 默认生成在仓库根目录。
+
+```
+cos/
+├── AndroidManifest.xml
+├── res/                          # 图标 + 主题
+│   ├── mipmap-*/ic_launcher.png
+│   └── values/{strings,styles}.xml
+└── src/com/cos/chat/MainActivity.java     # 单人聊天界面与存档逻辑
+
+coss/
+├── AndroidManifest.xml
+├── res/
+└── src/com/coss/group/MainActivity.java   # 群聊界面与存档逻辑
+
+common/src/com/cos/common/         # API、存档备份、角色卡、日记与文本处理
+build.sh                          # 构建脚本
+```
+
+## 构建
+
+安装 JDK、Python 3、Android SDK Platform 34 和 Build Tools 34.0.0。将
+`ANDROID_HOME` 指向 SDK 根目录，然后在仓库根目录运行。
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+bash build.sh cos
+bash build.sh coss
+"$ANDROID_HOME/build-tools/34.0.0/apksigner" verify cos.apk
+"$ANDROID_HOME/build-tools/34.0.0/apksigner" verify coss.apk
+```
+
+可用 `OUT` 指定 APK 路径。使用独立工具时，可通过 `ANDROID_JAR`
+和 `D8_JAR` 指定相应文件，并将 `aapt`、`zipalign`、`apksigner` 加入
+`PATH`。
+
+## 本地测试
+
+先构建两款应用。测试使用 JDK 21 和本地依赖，模拟请求仅连接本机的临时 HTTP 服务。
+
+- 设置 `ANDROID_JSON_JAR` 指向 `com.vaadin.external.google:android-json:0.0.20131108.vaadin1` 的 JAR，运行 `bash tests/run.sh jvm` 检查核心逻辑和长文本压力用例。
+- 设置 `ROBOLECTRIC_DIR` 指向包含 JUnit 4.13.2、Robolectric 4.14.1 及其依赖 JAR 的目录。其 `sdk/` 子目录需包含 API 23、34、35 的 `android-all-instrumented` i7 JAR。运行 `bash tests/run.sh ui` 执行模拟测试。
+- 两项依赖都已配置时，可用 `bash tests/run.sh` 运行全部仓库测试。
+
+## 签名
+
+默认使用本机生成的调试密钥，保存在 `${XDG_CACHE_HOME:-$HOME/.cache}/cos-android`。
+可通过 `DEBUG_KEY_DIR` 改变存放目录。需要沿用旧版本的签名时，在本地设置
+`KS_FILE`、`KS_ALIAS` 和 `KS_PASS`，使用与已安装版本匹配的密钥。
+
+## 数据存放在哪
+
+短聊天、日记和角色资料保存在本机 SharedPreferences（文件名 `cos` / `coss`）。长聊天迁移后保存在应用私有 SQLite 数据库 `chat.db`。本机恢复副本保存在 `noBackupFilesDir`。聊天外观与隐私选项分别保存在 `chatAppearance` 和 `chatPrivacy`。头像与背景图存放在应用私有目录。
+
+| 键 | 内容 |
+|---|---|
+| `history_<slotId>` / `log_<archiveId>` | 聊天记录（JSON 数组）或指向 SQLite 记录的 `@chat-v1/` 标识 |
+| `timeline_<id>` | 本存档的剧情时间线，最后一个节点是当前世界状态 |
+| `diary_<slotId>` / `diary_<archiveId>` | 日记（JSON 数组） |
+| `diaryAnchor_<id>`（cos）/ `diaryAnchor_<id>_<角色名>`（coss） | 写日记到哪一条消息了 |
+| `slots` / `archives` | 存档列表 |
+| `cast_<id>` | coss 的群成员 |
+| `world_<id>` / `scene_<id>` / `me_name_<id>` / `me_persona_<id>` | 世界观、场景、玩家身份 |
+| `key` / `base` / `model` | API 配置 |
+
+**修改日记时**，先读取最新存储，修改后再整表写回。切换存档时如果直接写回内存中的旧快照，可能覆盖后台刚生成的日记。
