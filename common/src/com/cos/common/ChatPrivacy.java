@@ -32,6 +32,8 @@ public final class ChatPrivacy {
     private final Activity activity;
     private final SharedPreferences prefs;
     private final Set<Dialog> dialogs = Collections.newSetFromMap(new WeakHashMap<Dialog, Boolean>());
+    private GlassTheme glass;
+    public void theme(GlassTheme theme) { glass = theme.active() ? theme : null; }
     private View chat;
     private LinearLayout cover;
     private boolean locked, pendingSecure;
@@ -66,7 +68,10 @@ public final class ChatPrivacy {
         TextView label = new TextView(activity);
         label.setText("聊天已锁定");
         label.setTextSize(20);
-        if (chat.getBackground() instanceof ColorDrawable) {
+        if (glass != null) {
+            cover.setBackgroundColor(glass.page);
+            label.setTextColor(glass.ink);
+        } else if (chat.getBackground() instanceof ColorDrawable) {
             int color = ((ColorDrawable) chat.getBackground()).getColor();
             cover.setBackgroundColor(color);
             label.setTextColor(Color.green(color) < 128 ? Color.WHITE : Color.BLACK);
@@ -90,7 +95,11 @@ public final class ChatPrivacy {
 
     public <T extends Dialog> T protect(T dialog) {
         dialogs.add(dialog);
-        dialog.setOnShowListener(d -> { if (locked) dialog.hide(); });
+        dialog.setOnShowListener(d -> {
+            if (locked) dialog.hide();
+            if (glass != null && dialog instanceof AlertDialog && !(dialog instanceof android.app.DatePickerDialog))
+                glass.dialog((AlertDialog)dialog);
+        });
         refreshDialog(dialog);
         return dialog;
     }

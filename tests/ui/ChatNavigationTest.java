@@ -144,7 +144,11 @@ public class ChatNavigationTest {
             assertEquals(33 - step, list.getCount());
             find(panel, EditText.class, null).setText("安心");
             waitFor(list, 1);
-            TextView row = (TextView)list.getAdapter().getView(0, null, list);
+            ViewGroup card = (ViewGroup)list.getAdapter().getView(0, null, list);
+            TextView row = (TextView)card.getChildAt(0);
+            TextView excerpt = (TextView)card.getChildAt(1);
+            assertEquals(2, excerpt.getMaxLines());
+            assertTrue(excerpt.getText().toString().contains("正文"));
             assertEquals(1, row.getMaxLines());
             assertEquals(android.text.TextUtils.TruncateAt.END, row.getEllipsize());
             assertTrue(row.getText().toString().endsWith("嘴硬、害羞、又高兴…"));

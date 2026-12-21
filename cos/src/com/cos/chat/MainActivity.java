@@ -47,6 +47,8 @@ import com.cos.common.ChatControls;
 import com.cos.common.ChatNavigator;
 import com.cos.common.ChatPrivacy;
 import com.cos.common.ChatAppearance;
+import com.cos.common.GlassTheme;
+import com.cos.common.GlassSettings;
 import com.cos.common.ReplyChoices;
 import com.cos.common.ReplyStyle;
 import com.cos.common.ReplyQuality;
@@ -71,6 +73,7 @@ import java.util.Iterator;
 import java.util.List;
 
 public class MainActivity extends Activity {
+    private GlassTheme glass;
     private ChatAppearance appearance;
     private ChatNavigator navigator;
     private ReplyReview review;
@@ -86,6 +89,18 @@ public class MainActivity extends Activity {
         C_BORDER, C_BG_PAGE, C_BG_CARD, C_INPUT_BG, C_HINT;
 
     private void applyTheme() {
+        glass = new GlassTheme(this, prefs, false);
+        privacy.theme(glass);
+        if (glass.active()) {
+            C_PRIMARY = C_PRIMARY_DARK = glass.accent;
+            C_TEXT_MAIN = glass.ink;
+            C_TEXT_SUB = C_HINT = glass.muted;
+            C_BG_CARD = glass.card;
+            C_INPUT_BG = glass.field;
+            C_BG_PAGE = C_BORDER = glass.page;
+            C_ACCENT = glass.accent;
+            return;
+        }
         if (isDarkMode()) {
             C_PRIMARY      = 0xFFC98A8A;
             C_PRIMARY_DARK = 0xFFE0A8A8;
@@ -307,7 +322,7 @@ public class MainActivity extends Activity {
 
         titleView = new TextView(this);
         titleView.setTextColor(C_TEXT_MAIN);
-        titleView.setTextSize(19);
+        titleView.setTextSize(glass.active() ? 17 : 19);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
@@ -393,6 +408,8 @@ public class MainActivity extends Activity {
             renderHistory();
             if (retry) offerRetry();
         }, bar, divider);
+        glass.mount(root, bar, null, divider, divider2, inputBar, input, sendBtn);
+        appearance.theme(glass);
         appearance.bubbleDefaults(C_PRIMARY, C_BG_CARD, bubbleTextColor(true), C_TEXT_SUB);
         navigator = new ChatNavigator(this::newDialog, history, this::saveChanged,
                 scroll, inputBar, titleView, C_PRIMARY_DARK, msgContainer, this::renderPage, () -> sending);
@@ -417,6 +434,7 @@ public class MainActivity extends Activity {
         };
         navigator.setReview(review);
         titleView.setOnClickListener(v -> searchChat(false));
+        if (glass.active()) titleView.setMinHeight(dp(48));
         titleView.setOnLongClickListener(v -> { searchChat(true); return true; });
     }
 
@@ -455,10 +473,7 @@ public class MainActivity extends Activity {
     private void refreshTitle() {
         if (titleView == null) return;
         String name = slotLabel(activeSlot);
-        boolean isDefault = saveSlots.length() == 1 && TextUtils.isEmpty(name);
-        titleView.setText(TextUtils.isEmpty(name) || "默认".equals(name)
-                ? "cos" : "cos · " + name);
-        titleView.setContentDescription(titleView.getText() + "，点按查找聊天，长按查看收藏");
+        glass.title(titleView,"cos",TextUtils.isEmpty(name) || "默认".equals(name) ? "" : name);
     }
 
     private GradientDrawable makeRound(int color, float radius, int stroke) {
@@ -838,6 +853,7 @@ public class MainActivity extends Activity {
         for (JSONObject line : turn) {
             renderOne(line.optString("who"), line.optString("name"), line.optString("content"));
             bindMessage(line);
+            glass.arrive(msgContainer);
         }
         showChoices();
     }
@@ -881,6 +897,7 @@ public class MainActivity extends Activity {
             ChatDraft.save(prefs, sid, "");
             renderOne("user", "", text);
             bindMessage(history.get(history.size() - 1));
+            glass.arrive(msgContainer);
         }
         if (choiceRow != null) msgContainer.removeView(choiceRow);
         choiceRow = null;
@@ -1485,7 +1502,7 @@ public class MainActivity extends Activity {
             entries.add(new DiaryBrowser.Entry(i, diaryLabel(entry), entry.content, entry.fullMood()));
         }
         if (entries.isEmpty()) { toast("这一天没有日记"); return; }
-        DiaryBrowser.show(this::newDialog, date == null ? "日记" : date, entries,
+        DiaryBrowser.show(glass, this::newDialog, date == null ? "日记" : date, entries,
                 index -> showDiaryDetail(id, index, latest.get(index)));
     }
 
@@ -1981,9 +1998,13 @@ public class MainActivity extends Activity {
         items[n + 5] = "当前角色 · 关系与表达";
         items[n + 6] = "复制当前存档";
         items[n + 7] = "查找存档";
-        newDialog()
-                .setTitle("\u5b58\u6863 / \u4eba\u8bbe / \u8bbe\u5b9a")
-                .setItems(items, (d, which) -> {
+        String[] names = new String[n], avatars = new String[n];
+        for (int i = 0; i < n; i++) {
+            names[i] = slotLabel(i);
+            avatars[i] = i == activeSlot ? "main" : null;
+        }
+        appearance.profiles(newDialog()
+                .setTitle("\u5b58\u6863 / \u4eba\u8bbe / \u8bbe\u5b9a"), items, names, avatars, (d, which) -> {
                     if (which < n) {
                         if (which == activeSlot) showSlotActions(which);
                         else switchSlot(which);
@@ -2779,9 +2800,12 @@ public class MainActivity extends Activity {
 
     private void showSettings() {
         final boolean wasDark = isDarkMode();
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int inset = dp(glass.active() ? 12 : 20);
+        page.setPadding(inset, dp(12), inset, dp(4));
+        LinearLayout box = GlassSettings.section(glass, page, "外观与隐私");
+        GlassSettings design = new GlassSettings(glass, box, this::newDialog);
 
         android.widget.Button style = new android.widget.Button(this);
         style.setText("聊天外观");
@@ -2793,7 +2817,16 @@ public class MainActivity extends Activity {
             appearance.show(this::newDialog, members);
         });
 
+        android.widget.CheckBox darkCb = new android.widget.CheckBox(this);
+        darkCb.setText("深色模式");
+        darkCb.setTextSize(14);
+        darkCb.setTextColor(C_TEXT_MAIN);
+        darkCb.setChecked(isDarkMode());
+        darkCb.setPadding(0, dp(12), 0, dp(4));
+        box.addView(darkCb);
+
         privacy.addSettings(box, this::newDialog);
+        box = GlassSettings.section(glass, page, "模型服务");
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
@@ -2819,11 +2852,26 @@ public class MainActivity extends Activity {
                 });
             }).start();
         });
+        box = GlassSettings.section(glass, page, "记忆与日记");
         final EditText memEt   = field(box, "回忆条数（每次带几篇日记，默认 5）",
                 String.valueOf(prefs.getInt("memoryCount", 5)), false);
         final EditText everyEt = field(box, "自动写日记间隔（每几轮，默认 6）",
                 String.valueOf(prefs.getInt("diaryEvery", 6)), false);
 
+        android.widget.CheckBox autoCb = new android.widget.CheckBox(this);
+        autoCb.setText("自动写日记");
+        autoCb.setTextSize(14);
+        autoCb.setTextColor(C_TEXT_MAIN);
+        autoCb.setChecked(prefs.getBoolean("autoDiary", true));
+        autoCb.setPadding(0, dp(12), 0, dp(4));
+        box.addView(autoCb);
+        android.widget.CheckBox recap = new android.widget.CheckBox(this);
+        recap.setText("动态剧情回顾（从旧消息中选出最多 5 条原话，随聊天发送）");
+        recap.setTextSize(14);
+        recap.setTextColor(C_TEXT_MAIN);
+        recap.setChecked(prefs.getBoolean(StoryRecall.ENABLED, false));
+        box.addView(recap);
+        box = GlassSettings.section(glass, page, "聊天与回复");
         android.widget.CheckBox guestCb = new android.widget.CheckBox(this);
         guestCb.setText("允许场景人物客串出场");
         guestCb.setTextSize(14);
@@ -2858,32 +2906,11 @@ public class MainActivity extends Activity {
         sanGroup.setOnCheckedChangeListener((g, id) -> chosenSan[0] = id);
         box.addView(sanGroup);
 
-        android.widget.CheckBox darkCb = new android.widget.CheckBox(this);
-        darkCb.setText("深色模式");
-        darkCb.setTextSize(14);
-        darkCb.setTextColor(C_TEXT_MAIN);
-        darkCb.setChecked(isDarkMode());
-        darkCb.setPadding(0, dp(12), 0, dp(4));
-        box.addView(darkCb);
-
-        android.widget.CheckBox autoCb = new android.widget.CheckBox(this);
-        autoCb.setText("自动写日记");
-        autoCb.setTextSize(14);
-        autoCb.setTextColor(C_TEXT_MAIN);
-        autoCb.setChecked(prefs.getBoolean("autoDiary", true));
-        autoCb.setPadding(0, dp(12), 0, dp(4));
-        box.addView(autoCb);
-        android.widget.CheckBox recap = new android.widget.CheckBox(this);
-        recap.setText("动态剧情回顾（从旧消息中选出最多 5 条原话，随聊天发送）");
-        recap.setTextSize(14);
-        recap.setTextColor(C_TEXT_MAIN);
-        recap.setChecked(prefs.getBoolean(StoryRecall.ENABLED, false));
-        box.addView(recap);
         android.widget.CheckBox checks = review.setting(box, C_TEXT_MAIN);
         android.widget.RadioGroup pace = ChatControls.pace(box, C_TEXT_MAIN, prefs.getInt("pace", 1));
 
         ScrollView wrapper = new ScrollView(this);
-        wrapper.addView(box);
+        wrapper.addView(page);
 
         AlertDialog dialog = newDialog()
                 .setTitle("设置")
@@ -2898,7 +2925,12 @@ public class MainActivity extends Activity {
                 baseEt.requestFocus();
                 return;
             }
-            prefs.edit()
+            boolean themeChanged = design.changed() || darkCb.isChecked() != wasDark;
+            if (themeChanged && sending) {
+                toast("请等回复结束再切换界面风格");
+                return;
+            }
+            design.save(prefs.edit())
                     .putString("key", keyEt.getText().toString().trim())
                     .putString("base", base)
                     .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))
@@ -2912,7 +2944,6 @@ public class MainActivity extends Activity {
                     .putInt("sanitizeLevel", sanValues[chosenSan[0]])
                     .putBoolean("darkMode", darkCb.isChecked())
                     .apply();
-            boolean themeChanged = darkCb.isChecked() != wasDark;
             toast("已保存");
             if (themeChanged) recreate();
             else if (!sending) showChoices();

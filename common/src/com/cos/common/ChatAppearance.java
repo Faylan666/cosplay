@@ -28,6 +28,16 @@ public final class ChatAppearance {
     private CheckBox avatarToggle;
     private int primary, card, mineText, narrationText;
     private ChatBubble bubbles;
+    private GlassTheme glass;
+    private android.graphics.Bitmap wallpaper;
+
+    public void theme(GlassTheme theme) {
+        if (theme.active()) {
+            glass = theme;
+            wall.setVisibility(View.GONE);
+            applyMode();
+        }
+    }
 
     public ChatAppearance(Activity activity, Bundle state, ScrollView scroll, LinearLayout inputBar,
                           int foreground, int background, Runnable redraw, View... headers) {
@@ -43,7 +53,13 @@ public final class ChatAppearance {
         FrameLayout page = new FrameLayout(activity);
         root.removeView(scroll);
         root.addView(page, index, scroll.getLayoutParams());
-        wall = new ImageView(activity);
+        wall = new ImageView(activity) {
+            @Override public void setImageBitmap(android.graphics.Bitmap bitmap) {
+                wallpaper = bitmap;
+                if (glass == null) super.setImageBitmap(bitmap);
+                else glass.wallpaper(bitmap, getAlpha());
+            }
+        };
         wall.setScaleType(ImageView.ScaleType.CENTER_CROP);
         wall.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         page.addView(wall, -1, -1);
@@ -71,6 +87,7 @@ public final class ChatAppearance {
                 ? normalFlags | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 : normalFlags);
         wall.setAlpha(new float[]{0.24f, 0.40f, 0.12f}[prefs.getInt("strength", 0)]);
+        if (glass != null) glass.wallpaper(wallpaper, wall.getAlpha());
     }
 
     public boolean leave() {
@@ -139,7 +156,18 @@ public final class ChatAppearance {
 
     private void drawBubble(TextView view, String content, boolean mine, int stroke, ChatBubble colors) {
         view.setTextColor(mine ? colors.playerInk : colors.roleInk);
-        view.setBackground(rounded(mine ? colors.playerFill : colors.roleFill, stroke));
+        int fill = mine ? colors.playerFill : colors.roleFill;
+        if (glass == null) view.setBackground(rounded(fill, stroke));
+        else {
+            boolean original = mine && fill == primary;
+            GradientDrawable surface = glass.finish(fill,19,original);
+            float r = dp(19), small = dp(7);
+            surface.setCornerRadii(mine ? new float[]{r,r,r,r,small,small,r,r}
+                    : new float[]{r,r,r,r,r,r,small,small});
+            if (stroke == glass.accent) surface.setStroke(dp(1),GlassTheme.alpha(glass.accent,72));
+            view.setBackground(surface);
+            view.setElevation(dp(1));
+        }
         view.setText(colors.display(content));
     }
 
@@ -155,7 +183,8 @@ public final class ChatAppearance {
 
     private void drawNarrator(TextView view, ChatBubble colors) {
         view.setTextColor(colors.narrationInk);
-        view.setBackground(colors.actionInk == 0 ? null : rounded(colors.roleFill, 0));
+        if (glass != null) view.setBackground(glass.pill(GlassTheme.alpha(glass.card,155),16));
+        else view.setBackground(colors.actionInk == 0 ? null : rounded(colors.roleFill, 0));
     }
 
     private TextView sample(LinearLayout box, int gravity) {
@@ -198,6 +227,52 @@ public final class ChatAppearance {
         if (mine) lp.setMarginStart(dp(6)); else lp.setMarginEnd(dp(6));
         row.addView(badge, mine ? 1 : 0, lp);
         container.addView(row, -1, -2);
+    }
+
+    /** The adapter keeps the original action indices. Only the current archive owns bound images. */
+    public AlertDialog.Builder profiles(AlertDialog.Builder dialog, String[] labels, String[] names,
+                                        String[] keys, android.content.DialogInterface.OnClickListener open) {
+        if (glass == null) return dialog.setItems(labels,open);
+        ArrayAdapter<String> rows = new ArrayAdapter<String>(dialog.getContext(),android.R.layout.simple_list_item_1,labels) {
+            @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
+                if (position >= names.length) {
+                    TextView action = (TextView)super.getView(position,null,parent);
+                    action.setTextColor(glass.accent);
+                    action.setTextSize(15);
+                    return action;
+                }
+                LinearLayout row = new LinearLayout(getContext());
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(new android.graphics.drawable.InsetDrawable(
+                        glass.finish(glass.card,18,false),0,dp(3),0,dp(3)));
+                row.setPadding(dp(17),dp(13),dp(17),dp(13));
+                FrameLayout badge = new FrameLayout(getContext());
+                badge.setBackground(glass.pill(GlassTheme.blend(glass.card,glass.accent,.16f),24));
+                badge.setClipToOutline(true);
+                TextView initial = new TextView(getContext());
+                initial.setText(initial(names[position],false));
+                initial.setTextColor(glass.accent);
+                initial.setGravity(Gravity.CENTER);
+                badge.addView(initial,-1,-1);
+                if (keys[position] != null && avatars()) {
+                    ImageView photo = new ImageView(getContext());
+                    photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    photos.bind(keys[position],photo);
+                    badge.addView(photo,-1,-1);
+                }
+                row.addView(badge,dp(40),dp(40));
+                TextView label = new TextView(getContext());
+                label.setText(labels[position]);
+                label.setTextSize(15);
+                label.setTextColor(glass.ink);
+                label.setPadding(dp(10),0,0,0);
+                label.setMaxLines(2);
+                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+                return row;
+            }
+        };
+        return dialog.setAdapter(rows,open);
     }
 
     public static boolean matches(org.json.JSONObject message, String uid, String name) {
