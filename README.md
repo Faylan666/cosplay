@@ -1,6 +1,12 @@
 # cos / coss
 
-cos 和 coss 是两款原生 Android AI 角色扮演聊天应用。你可以为对话设置角色人设、世界观和场景，用独立存档延续不同的故事。角色可以根据聊天内容写日记，并在后续对话中参考近期的日记摘录。
+[![最新 Release](https://img.shields.io/github/v/release/Faylan666/cosplay?sort=date&label=Release&color=2563eb)](https://github.com/Faylan666/cosplay/releases/latest)
+[![MIT License](https://img.shields.io/badge/License-MIT-16a34a)](LICENSE)
+[![Android 6.0+](https://img.shields.io/badge/Android-6.0%2B-3DDC84)](#下载和使用)
+
+cos 和 coss 是用 Java 开发的原生 Android AI 角色扮演聊天应用，支持 DeepSeek 等大语言模型。用 **cos** 和一个角色单聊，或用 **coss** 让多个角色在群聊中互动。
+
+你可以自定义角色人设、世界观和场景，用独立存档延续不同的故事。角色可以根据聊天内容写日记，并在后续对话中参考日记和长期记忆。
 
 | 应用 | 包名 | 版本 | 玩法 |
 |---|---|---|---|
