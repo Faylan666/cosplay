@@ -56,6 +56,7 @@ public final class DiaryWriter {
             try {
                 DiaryReply reply = DiaryReply.parse(request.execute(job.body, null));
                 reply.sources = job.batch.sources;
+                reply.storyDay = job.batch.storyDay;
                 ui.post(() -> finish(index, reply, null));
             } catch (Exception e) {
                 ui.post(() -> finish(index, null, e));

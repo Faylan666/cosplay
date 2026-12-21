@@ -9,6 +9,7 @@ public final class DiaryReply {
     public final String content;
     public final String mood;
     public org.json.JSONArray sources;
+    public String storyDay = "";
 
     private DiaryReply(String content, String mood) {
         this.content = content;

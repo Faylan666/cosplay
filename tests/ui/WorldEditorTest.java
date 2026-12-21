@@ -90,6 +90,7 @@ public class WorldEditorTest {
         EditText place = (EditText)find(form, "所在地点");
         assertEquals("旧地点", place.getText().toString());
         place.setText("新车站");
+        ((EditText)find(form,"剧情日期")).setText("2028-02-28");
         find(form, "从聊天提取").performClick();
         assertEquals(1, latest().getListView().getCount());
         choose(latest(), 0);
@@ -103,10 +104,14 @@ public class WorldEditorTest {
         editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         latest();
         assertEquals(2, new StoryBook(prefs, id).timeline.length());
+        assertEquals(log.size(),new StoryBook(prefs,id).timeline.getJSONObject(1).getInt("dateFrom"));
+        log.add(ReplyChoices.line("user","","第二天早上我仍在等车。"));
         JSONArray payload = group ? (JSONArray) call(app, "buildMessages", new Class<?>[]{String.class}, "")
                 : ((JSONObject) call(app, "buildChatBody", new Class<?>[]{int.class}, slot)).getJSONArray("messages");
         String prompt = payload.getJSONObject(0).getString("content");
         assertTrue(prompt.contains("所在地点：新车站"));
+        assertTrue(prompt.contains("剧情日期：2028-02-29"));
+        assertFalse(prompt.contains("2028-02-28"));
         assertTrue(prompt.contains("未完成事件：刚准备吃饭"));
         assertFalse(prompt.contains("旧地点"));
         editor = open(app);

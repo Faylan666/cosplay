@@ -32,6 +32,9 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
             new LinkedHashMap<String, RoleState.Checkpoint>(32, .75f, true) {
                 protected boolean removeEldestEntry(Map.Entry<String, RoleState.Checkpoint> e) { return size() > 24; }
             };
+    final Map<String, StoryDay.Cursor> dayCursors = new LinkedHashMap<String, StoryDay.Cursor>(32,.75f,true) {
+        protected boolean removeEldestEntry(Map.Entry<String,StoryDay.Cursor> e) { return size()>24; }
+    };
     int revision() { return modCount; }
 
     public interface ReadJob { void run(PagedChat snapshot); }
@@ -62,6 +65,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     int cachedPages() { return cache.size(); }
 
     void open(int length, Reader source, Runnable onFailure) throws JSONException {
+        dayCursors.clear();
         int from = Math.max(0, length - PAGE);
         JSONArray recent = source.read(from, length);
         List<JSONObject> current = new ArrayList<>(PAGE);
@@ -144,6 +148,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     void changed(int index) {
+        dayCursors.clear();
         cache.remove(index / PAGE * PAGE);
         checkpoints.clear();
         modCount++;
@@ -178,6 +183,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     @Override protected void removeRange(int from, int to) {
+        dayCursors.clear();
         if (from < 0 || from > to || to != size()) throw new UnsupportedOperationException();
         Iterator<RoleState.Checkpoint> cursors = checkpoints.values().iterator();
         while (cursors.hasNext()) if (cursors.next().cursor > from) cursors.remove();
@@ -193,6 +199,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     @Override public void clear() {
+        dayCursors.clear();
         checkpoints.clear();
         reader = null;
         unavailable = null;

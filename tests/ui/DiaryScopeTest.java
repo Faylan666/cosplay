@@ -66,6 +66,52 @@ public class DiaryScopeTest {
         assertTrue(prompt.contains("公开回忆"));
     }
 
+    @Test public void restrictedDateCannotTravelWithLaterPublicText() throws Exception {
+        JSONObject shared = line("还在门口", "");
+        SceneAccess.stamp(shared,new JSONArray().put("a").put("b"),"");
+        List<JSONObject> rows=Arrays.asList(line("【第99天】秘密",""),shared);
+        Activity app=launch(true,rows,new JSONArray().put(entry("还在门口",rows,1).put("storyDay","第99天")));
+        assertFalse(memory(app).contains("第99天"));
+    }
+
+    private static void confirmAction(Activity app,String action) throws Exception {
+        Method read=app.getClass().getDeclaredMethod("readDiaries",String.class);
+        read.setAccessible(true);
+        Object first=((List<?>)read.invoke(app,"test")).get(0);
+        Method edit=app.getClass().getDeclaredMethod(action,String.class,int.class,first.getClass());
+        edit.setAccessible(true);
+        edit.invoke(app,"test",0,first);
+        AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+        if ("editStoryDay".equals(action)) {
+            android.widget.EditText field=(android.widget.EditText)org.robolectric.Shadows.shadowOf(dialog).getView();
+            field.setText("2028年2月29日");
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    private void merge(boolean group) throws Exception {
+        JSONArray entries=new JSONArray();
+        for (String day:new String[]{"第1天","第2天","第1天",""}) {
+            entries.put(new JSONObject().put("role","林").put("ownerId","a").put("storyDay",day)
+                    .put("content","内容"+entries.length()).put("date",entries.length()==2?"2027-04-02":"2027-04-01"));
+        }
+        Activity app=launch(group,Collections.emptyList(),entries);
+        confirmAction(app,"mergeDay");
+        JSONArray saved=new JSONArray(prefs.getString("diary_test","[]"));
+        assertEquals(3,saved.length());
+        assertEquals("内容0\n\n内容2",saved.getJSONObject(0).getString("content"));
+        assertEquals("第2天",saved.getJSONObject(1).getString("storyDay"));
+        assertFalse(saved.getJSONObject(2).has("storyDay"));
+        confirmAction(app,"editStoryDay");
+        JSONObject first=new JSONArray(prefs.getString("diary_test","[]")).getJSONObject(0);
+        assertEquals("2028-02-29",first.getString("storyDay"));
+        assertEquals("2027-04-01",first.getString("date"));
+    }
+
+    @Test public void groupMergeAndCorrection() throws Exception { merge(true); }
+    @Test public void singleMergeAndCorrection() throws Exception { merge(false); }
+
     @Test public void otherOwnersDiaryCannotBeSentToNamesake() throws Exception {
         List<JSONObject> rows = Collections.singletonList(line("你好", "a"));
         Activity app = launch(true, rows, new JSONArray()

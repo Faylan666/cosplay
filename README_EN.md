@@ -21,6 +21,7 @@ cos and coss are native Android apps for AI roleplay, written in Java. Create a 
 
 - **Appearance.** In Settings → Interface style (设置 → 界面风格), choose Adaptive Glass, Liquid Glass, Frosted Glass, or Classic. Pick one of five accent colors for glass styles and tap Save (保存). You can customize the wallpaper and chat bubbles under 聊天外观.
 - **Diaries and memory.** Characters can write diary entries from conversations. Pin or exclude entries and preview what the model will receive.
+- **Story dates.** Start separate player messages with clear Chinese scene headings such as 【第1天】 and 次日清晨，to split diaries by story day. The calendar still filters by device date. Early writing at day changes is optional and may increase API usage.
 - **World state.** Track the story’s date, location, items, and unfinished plans under 日记 → 世界状态.
 - **Story branches.** Long-press a message to try a different choice in a separate save. Branches omit later messages, diaries, long-term memories, and the timeline.
 - **Local saves.** Search and bookmark messages, browse older pages, and export backups in JSON or compressed JSON.GZ format.

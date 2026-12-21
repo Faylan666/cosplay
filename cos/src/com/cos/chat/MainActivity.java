@@ -38,6 +38,7 @@ import com.cos.common.ChatApi;
 import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.StoryBook;
+import com.cos.common.StoryDay;
 import com.cos.common.StoryRecall;
 import com.cos.common.StoryDialogs;
 import com.cos.common.DiarySource;
@@ -1097,6 +1098,8 @@ public class MainActivity extends Activity {
 
         JSONArray msgs = new JSONArray();
         int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
+        StoryBook book = new StoryBook(prefs,slotId(slotIndex));
+        String day = new StoryDay.Clock(history,null,"",book.dateTimeline()).at(end);
         String mainName = slotName(slotIndex);
         JSONObject slot = slot(slotIndex);
         String persona = slot == null ? "" : slot.optString("persona", "");
@@ -1138,7 +1141,7 @@ public class MainActivity extends Activity {
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
-            sysBuf.append(new StoryBook(prefs, slotId(slotIndex)).context(history, generatingChoice));
+            sysBuf.append(book.withDay(history,generatingChoice,"",day));
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
@@ -1182,6 +1185,7 @@ public class MainActivity extends Activity {
             }
             msgs.put(m);
         }
+        if (end>0) msgs = StoryDay.focus(msgs,day,ChatApi.string(history.get(end-1),"content"));
         body.put("messages", msgs);
         return body;
     }
@@ -1276,7 +1280,9 @@ public class MainActivity extends Activity {
         int count = prefs.getInt(counter, 0);
         if (count < Integer.MAX_VALUE) count++;
         prefs.edit().putInt(counter, count).apply();
-        if (count >= every && diaryRequest == null) startDiary(slotIndex, every);
+        if (diaryRequest == null && (count >= every || (prefs.getBoolean("diaryOnDayChange",false)
+                && DiaryBatch.crossedDay(history,diaryAnchor(sid),null,new StoryBook(prefs,sid).dateTimeline()))))
+            startDiary(slotIndex,every);
     }
 
     private int diarySpan() {
@@ -1288,7 +1294,7 @@ public class MainActivity extends Activity {
     }
 
     private List<DiaryBatch> diaryBatches(int slot, int total, int calls) throws Exception {
-        return DiaryBatch.plan(history, diaryAnchor(slotId(slot)), total, diarySpan(), slotName(slot), null, calls);
+        return DiaryBatch.plan(history, diaryAnchor(slotId(slot)), total, diarySpan(), slotName(slot), null, calls, new StoryBook(prefs, slotId(slot)).dateTimeline());
     }
 
     private void startDiary(int slotIndex, int interval) {
@@ -1349,9 +1355,10 @@ public class MainActivity extends Activity {
         d.mood = reply.mood;
         List<Diary> saved = readDiaries(sid);
         d.sources = reply.sources;
+        d.storyDay = reply.storyDay;
         boolean duplicate = false;
         for (Diary prior : saved) {
-            if (prior.date.equals(d.date) && prior.content.trim().equals(d.content.trim())) {
+            if (prior.storyDay.equals(d.storyDay) && prior.date.equals(d.date) && prior.content.trim().equals(d.content.trim())) {
                 DiarySource.appendDistinct(prior.sources, reply.sources);
                 duplicate = true;
                 break;
@@ -1377,7 +1384,7 @@ public class MainActivity extends Activity {
 
     private JSONObject buildDiaryBody(int slotIndex, DiaryBatch batch) throws Exception {
         return DiaryPrompt.build(getModel(), slotName(slotIndex), myName(slotIndex), batch.transcript,
-                styles(slotId(slotIndex)).optInt("single"));
+                styles(slotId(slotIndex)).optInt("single"), batch.storyDay);
     }
 
     private List<Diary> readDiaries(String sid) {
@@ -1473,6 +1480,7 @@ public class MainActivity extends Activity {
     private static String diaryLabel(Diary d) {
         if (d == null) return "";
         StringBuilder sb = new StringBuilder();
+        if (!d.storyDay.isEmpty()) sb.append("剧情 ").append(d.storyDay).append(" · ");
         if (!TextUtils.isEmpty(d.date)) sb.append(d.date);
         if (!TextUtils.isEmpty(d.time) && !TextUtils.isEmpty(d.date)) sb.append(' ').append(d.time);
         if (!TextUtils.isEmpty(d.mood)) {
@@ -1509,7 +1517,7 @@ public class MainActivity extends Activity {
     /** 两条日记是否同一篇（删除定位用）。Diary 没重写 equals，只能逐字段比。 */
     private static boolean sameDiary(Diary a, Diary b) {
         if (a == null || b == null) return false;
-        return TextUtils.equals(a.date, b.date)
+        return TextUtils.equals(a.storyDay,b.storyDay) && TextUtils.equals(a.date, b.date)
                 && TextUtils.equals(a.time, b.time)
                 && TextUtils.equals(a.fullMood(), b.fullMood())
                 && TextUtils.equals(a.content, b.content);
@@ -1517,14 +1525,15 @@ public class MainActivity extends Activity {
 
     /** 单篇日记详情。删除按内容匹配定位，不用打开列表时的下标（删过一篇后下标会错位）。 */
     private void showDiaryDetail(String id, int index, Diary entry) {
-        String[] options = {"按最近顺序", "固定到记忆", "排除出记忆", "查看原始对话", "重新生成并预览", "合并同日同作者日记"};
+        String[] options = {"按最近顺序", "固定到记忆", "排除出记忆", "查看原始对话", "重新生成并预览", "合并同日同作者日记", "校正剧情日期"};
         newDialog().setTitle("日记")
-                .setMessage(DiaryText.detail(entry.date, entry.time, entry.fullMood(), entry.content))
+                .setMessage((entry.storyDay.isEmpty() ? "" : "剧情日期："+entry.storyDay+"\n")+DiaryText.detail(entry.date, entry.time, entry.fullMood(), entry.content))
                 .setPositiveButton("关闭", null)
                 .setNeutralButton("更多操作", (dialog, which) -> newDialog()
                         .setTitle("日记操作")
                         .setItems(options, (choice, mode) -> {
                             if (mode < 3) updateDiary(id, index, entry, mode);
+                            else if (mode == 6) editStoryDay(id,index,entry);
                             else if (mode == 5) mergeDay(id, index, entry);
                             else diarySource(id, index, entry, mode == 4);
                         })
@@ -1563,10 +1572,32 @@ public class MainActivity extends Activity {
         }).show();
     }
 
+    private void editStoryDay(String id, int index, Diary entry) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(entry.storyDay);
+        input.setHint("例如 第3天 或 2028-02-29");
+        AlertDialog dialog = newDialog().setTitle("校正剧情日期")
+                .setMessage("仅修改这篇日记的日期标记，留空可清除。当前聊天日期请在世界状态中设置。")
+                .setView(input).setNegativeButton("取消",null).setPositiveButton("保存",null).show();
+        dialog.getButton(-1).setOnClickListener(v -> {
+            String raw = input.getText().toString().trim();
+            String day = StoryDay.normalize(raw);
+            if (raw.length()>60 || (!raw.isEmpty() && day.isEmpty())) { input.setError("请检查日期，最多 60 字"); return; }
+            List<Diary> latest = readDiaries(id);
+            if (index>=latest.size() || !sameDiary(entry,latest.get(index))) { toast("日记已变化，请重新打开"); return; }
+            latest.get(index).storyDay=day;
+            writeDiaries(id,latest);
+            dialog.dismiss();
+            toast("已保存剧情日期");
+        });
+    }
+
     private void mergeDay(String id, int index, Diary entry) {
-        if (entry.date.isEmpty()) { toast("这篇日记没有日期"); return; }
-        newDialog().setTitle("合并 " + entry.date + " 的日记？")
-                .setMessage("仅合并同作者且记忆设置相同的日记，保留首篇时间。若有旧日记缺少原文，合并后将无法重新生成。合并后无法拆分。")
+        String day = entry.storyDay.isEmpty() ? entry.date : entry.storyDay;
+        if (day.isEmpty()) { toast("这篇日记没有日期"); return; }
+        newDialog().setTitle("合并 " + (entry.storyDay.isEmpty() ? "记录日 " : "剧情日 ") + day + " 的日记？")
+                .setMessage("有剧情日期时按剧情日合并，未标注的只按记录日合并。仅限同作者和相同记忆设置，保留首篇时间。若有旧日记缺少原文，合并后将无法重新生成。合并后无法拆分。")
                 .setNegativeButton("取消", null).setPositiveButton("合并", (dialog, which) -> {
                     List<Diary> latest = readDiaries(id);
                     if (index >= latest.size() || !sameDiary(entry, latest.get(index))) {
@@ -1578,7 +1609,7 @@ public class MainActivity extends Activity {
                     Iterator<Diary> it = latest.iterator();
                     while (it.hasNext()) {
                         Diary item = it.next();
-                        if (!entry.date.equals(item.date) || entry.memoryMode != item.memoryMode) continue;
+                        if (!entry.storyDay.equals(item.storyDay) || (entry.storyDay.isEmpty() && !entry.date.equals(item.date)) || entry.memoryMode != item.memoryMode) continue;
                         if (!item.fullMood().isEmpty()) {
                             if (moods.length() > 0) moods.append("、");
                             moods.append(item.fullMood());
@@ -1614,7 +1645,7 @@ public class MainActivity extends Activity {
             }
             if (sending || diaryRequest != null) { toast("请等生成结束"); return; }
             if (getKey().isEmpty()) { showSettings(); return; }
-            JSONObject body = DiaryPrompt.build(getModel(), slotName(activeSlot), myName(activeSlot), lines, styles(id).optInt("single"));
+            JSONObject body = DiaryPrompt.build(getModel(), slotName(activeSlot), myName(activeSlot), lines, styles(id).optInt("single"), entry.storyDay);
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             diaryRequest = request;
             diaryTarget = id;
@@ -1636,7 +1667,7 @@ public class MainActivity extends Activity {
         diaryTarget = null;
         if (isFinishing() || isDestroyed() || !id.equals(slotId(activeSlot))) return;
         if (reply == null) { toast("重新生成失败，已保留原日记"); return; }
-        newDialog().setTitle("重新生成预览").setMessage(DiaryText.detail(entry.date, entry.time, reply.mood, reply.content))
+        newDialog().setTitle("重新生成预览").setMessage((entry.storyDay.isEmpty() ? "" : "剧情日期："+entry.storyDay+"\n")+DiaryText.detail(entry.date, entry.time, reply.mood, reply.content))
                 .setNegativeButton("保留原文", null).setPositiveButton("替换", (d, w) -> {
                     List<Diary> latest = readDiaries(id);
                     if (index >= latest.size() || !sameDiary(entry, latest.get(index))) {
@@ -1798,7 +1829,7 @@ public class MainActivity extends Activity {
         if (entries.isEmpty()) return "";
         StringBuilder sb = new StringBuilder("【你的日记摘录（你亲自写下的，也就是你的记忆）】\n");
         for (Diary d : entries) {
-            sb.append("— ").append(d.date).append(" —\n")
+            sb.append("— ").append(StoryDay.memory(d.storyDay,d.date)).append(" —\n")
                     .append(DiaryMemory.excerpt(d.content, 600)).append("\n\n");
         }
         sb.append("日记按保存顺序排列，同一件事以后来的明确更正为准。当前情节以最新聊天记录明确的事实为准。")
@@ -1810,7 +1841,7 @@ public class MainActivity extends Activity {
         String block = buildMemoryBlock(activeSlot);
         if (prefs.getBoolean(StoryRecall.ENABLED, false))
             block += StoryRecall.summary(history, history.size(), HIST_WINDOW);
-        block += new StoryBook(prefs, slotId(activeSlot)).context(history, false);
+        block += new StoryBook(prefs, slotId(activeSlot)).datedContext(history,false,history,history.size(),null,"");
         newDialog().setTitle("发送给模型的记忆预览")
                 .setMessage(block.isEmpty() ? "当前设置下没有会发送的记忆" : block)
                 .setPositiveButton("关闭", null)
@@ -1819,6 +1850,7 @@ public class MainActivity extends Activity {
 
     /** 一条日记，字段对齐原版导出（去掉 affection/diaryId）。 */
     static class Diary implements DiaryMemory.Entry {
+        String storyDay = "";
         String moodHistory = "";
         String fullMood() { return moodHistory.isEmpty() ? mood : moodHistory; }
 
@@ -1833,6 +1865,7 @@ public class MainActivity extends Activity {
             try {
                 JSONObject o = new JSONObject();
                 o.put("date", date);
+                if (!storyDay.isEmpty()) o.put("storyDay",storyDay);
                 o.put("time", time);
                 o.put("content", content);
                 o.put("mood", mood);
@@ -1846,6 +1879,7 @@ public class MainActivity extends Activity {
         static Diary from(JSONObject o) {
             Diary d = new Diary();
             d.moodHistory = ChatApi.string(o, "moodHistory");
+            d.storyDay = StoryDay.normalize(ChatApi.string(o,"storyDay"));
             d.date    = o.optString("date", "");
             d.time    = o.optString("time", "");
             d.content = o.optString("content", "");
@@ -2865,6 +2899,12 @@ public class MainActivity extends Activity {
         autoCb.setChecked(prefs.getBoolean("autoDiary", true));
         autoCb.setPadding(0, dp(12), 0, dp(4));
         box.addView(autoCb);
+        android.widget.CheckBox splitCb = new android.widget.CheckBox(this);
+        splitCb.setText("自动日记遇到剧情换日时提前写上一篇（可能增加 API 调用）");
+        splitCb.setTextSize(14);
+        splitCb.setTextColor(C_TEXT_MAIN);
+        splitCb.setChecked(prefs.getBoolean("diaryOnDayChange",false));
+        box.addView(splitCb);
         android.widget.CheckBox recap = new android.widget.CheckBox(this);
         recap.setText("动态剧情回顾（从旧消息中选出最多 5 条原话，随聊天发送）");
         recap.setTextSize(14);
@@ -2937,6 +2977,7 @@ public class MainActivity extends Activity {
                     .putInt("memoryCount", parseInt(memEt.getText().toString(), 5, 0, 30))
                     .putInt("diaryEvery", parseInt(everyEt.getText().toString(), 6, 1, 100))
                     .putBoolean("autoDiary", autoCb.isChecked())
+                    .putBoolean("diaryOnDayChange",splitCb.isChecked())
                     .putBoolean(StoryRecall.ENABLED, recap.isChecked())
                     .putBoolean(ReplyReview.AUTO, checks.isChecked())
                     .putInt("pace", pace.getCheckedRadioButtonId() - 100)

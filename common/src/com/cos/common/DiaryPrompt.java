@@ -19,7 +19,7 @@ public final class DiaryPrompt {
             + "即便有人回复「吃完我们去散步」，也只是约定。"
             + "如果最近的消息明确更正了前面的说法，按更正后的状态写。\n"
             + "应用会另行标注记录日期。正文直接从具体的人、话或动作开始，避免以「今天」或「今日」套头，也不要另写日期标题。"
-            + "对话中有明确且与所记事件有关的剧情日期时，把原日期写进对应事件；不为「昨天」「明天」推算具体日期。\n"
+            + "没有单独标注日期时才把明确的剧情日期写进对应事件；不为「昨天」「明天」推算具体日期。\n"
             + "用日记语气写，保留说话者和发生顺序。不要添加对话没提供的时间、地点、动作、"
             + "感官细节、情绪、结果或后续剧情。不必凑字数，一两句就够。"
             + "输出前核对每件事：原话能否支持这件事和它的进度？不能就删去或改为原话所表达的计划。"
@@ -36,12 +36,31 @@ public final class DiaryPrompt {
 
     public static JSONObject build(String model, String author, String playerName, JSONArray transcript, int style)
             throws JSONException {
+        return build(model,author,playerName,transcript,style,"");
+    }
+
+    public static JSONObject build(String model,String author,String playerName,JSONArray transcript,int style,String day)
+            throws JSONException {
         if (transcript.length() == 0) return null;
 
+        if (!day.isEmpty()) {
+            JSONArray copy = new JSONArray();
+            for (int i=0;i<transcript.length();i++) {
+                JSONObject line = transcript.getJSONObject(i);
+                if ("玩家".equals(line.optString("发言者"))) {
+                    String text = line.getString("内容");
+                    line = new JSONObject(line.toString()).put("内容",StoryDay.forDiary(text));
+                }
+                copy.put(line);
+            }
+            transcript = copy;
+        }
         JSONObject material = new JSONObject().put("日记作者", author).put("对话片段", transcript);
+        if (!day.isEmpty()) material.put("本篇剧情日期",day);
         String name = playerName.trim();
         if (!name.isEmpty()) material.put("玩家名字", name);
         String instructions = INSTRUCTIONS + "只在片段明确给出玩家性别时才可用对应代词。否则只用玩家名字或省略主语，全文不用他、她、TA。姓名可以重复。";
+        instructions += "本篇剧情日期是片段发生的时间，已由应用单独显示。不要在正文里重复日期或推算天数，当日就是这一篇的日期。回忆只记作回忆，未到的日子只记作计划。";
         if (style > 0 && style < STYLES.length) instructions += "文风：" + STYLES[style] + "，不补充事实。";
         JSONArray messages = new JSONArray()
                 .put(new JSONObject().put("role", "system").put("content", instructions))

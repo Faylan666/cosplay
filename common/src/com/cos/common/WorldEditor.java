@@ -45,7 +45,7 @@ final class WorldEditor {
         form.setPadding(pad, 0, pad, pad);
         scroll.addView(form);
         TextView note = new TextView(context);
-        note.setText("保存后写入本存档的剧情时间线，只有最新状态随聊天发送。"
+        note.setText("保存后写入本存档的剧情时间线，剧情日期会跟随明确的换日标记，手动改期从保存处生效。"
                 + (members == null ? "" : "群内所有成员共享，请勿填写私聊秘密。")
                 + "本机只从最近 120 条消息提取玩家原话，勾选后仍需保存。");
         form.addView(note);
@@ -71,7 +71,13 @@ final class WorldEditor {
                 if (i == 5) action(form, "标记事项已完成", this::finish);
             }
         }
-        fill(book.current());
+        String inferred = new StoryDay.Clock(log,members,"",book.timeline).at(log.size());
+        JSONObject initial = book.current();
+        if (!inferred.isEmpty() && !inferred.equals(StoryDay.normalize(initial.optString(FIELDS[0])))) {
+            put(initial,FIELDS[0],inferred);
+            initial.remove(FIELDS[1]);
+        }
+        fill(initial);
         AlertDialog editor = dialogs.create().setTitle("世界状态").setView(scroll)
                 .setPositiveButton("保存状态", null).setNeutralButton("预览", null)
                 .setNegativeButton("取消", null).show();
@@ -83,7 +89,13 @@ final class WorldEditor {
         editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             JSONObject state = read();
             if (state.length() == 0) { toast("请至少填写一项"); return; }
-            if (describe(state).equals(describe(book.current()))) { toast("状态没有变化"); return; }
+            String date = state.optString(FIELDS[0]);
+            if (!date.isEmpty() && StoryDay.normalize(date).isEmpty()) { fields[0].setError("请检查剧情日期"); return; }
+            boolean changed = !date.equals(book.current().optString(FIELDS[0]))
+                    || !StoryDay.normalize(date).equals(inferred);
+            if (!changed && describe(state).equals(describe(book.current()))) { toast("状态没有变化"); return; }
+            if (changed)
+                put(state,"dateFrom",log.size());
             book.timeline.put(state);
             book.save();
             editor.dismiss();

@@ -50,14 +50,14 @@ public final class StoryDialogs {
         for (int i = rows.length() - 1; i >= 0; i--) {
             JSONObject item = rows.optJSONObject(i);
             if (item == null) { labels.add("无效记录"); continue; }
-            labels.add(timeline ? (i == rows.length() - 1 ? "当前 · " : "") + describe(item).trim().replace("\n", "  ")
+            labels.add(timeline ? (i == rows.length() - 1 ? "最近保存 · " : "") + describe(item).trim().replace("\n", "  ")
                     : (expired(item, now) ? "已过期 · " : "") + (item.optBoolean("locked") ? "锁定 · " : "") + item.optString("type") + " · " + item.optString("text"));
         }
         dialogs.create().setTitle(timeline ? "剧情时间线" : "长期记忆库")
                 .setItems(labels.toArray(new String[0]), (d, i) -> {
                     if (i == 1) { suggest(timeline); return; }
                     if (i == 2) {
-                        String preview = book.context(log, false, true, System.currentTimeMillis());
+                        String preview = book.preview(log,members);
                         dialogs.create().setTitle("剧情与记忆预览 · 依据仅本人可见").setMessage(preview.isEmpty() ? "暂无记录" : preview)
                                 .setPositiveButton("返回", (x, w) -> open(timeline)).show();
                         return;
@@ -181,6 +181,9 @@ public final class StoryDialogs {
             JSONObject value = new JSONObject();
             if (timeline) {
                 for (int i = 0; i < fields.length; i++) put(value, FIELDS[i], fields[i].getText().toString().trim());
+                if (index>=0 && item.has("dateFrom")) put(value,"dateFrom",item.optInt("dateFrom"));
+                else if ((index<0 || index==rows.length()-1) && !value.optString(FIELDS[0]).equals(book.current().optString(FIELDS[0])))
+                    put(value,"dateFrom",log.size());
                 if (describe(value).isEmpty()) { toast("请至少填写一项"); return; }
             } else {
                 String text = fields[0].getText().toString().trim();

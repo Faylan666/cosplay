@@ -141,6 +141,7 @@ public final class ChatStore {
         String token = prefs.getString(prefix + id, "");
         if (!token.startsWith(PREFIX) || id.equals(retryFull)) {
             save(id, messages, false);
+            if (messages instanceof PagedChat) ((PagedChat)messages).changed(index);
             return;
         }
         replace(token, index, index + 1, messages::get, false);

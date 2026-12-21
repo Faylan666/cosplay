@@ -61,8 +61,8 @@ bash build.sh coss
 | 键 | 内容 |
 |---|---|
 | `history_<slotId>` / `log_<archiveId>` | 聊天记录（JSON 数组）或指向 SQLite 记录的 `@chat-v1/` 标识 |
-| `timeline_<id>` | 本存档的剧情时间线，最后一个节点是当前世界状态 |
-| `diary_<slotId>` / `diary_<archiveId>` | 日记（JSON 数组） |
+| `timeline_<id>` | 本存档的剧情时间线，最后一个节点是最近保存的世界状态。修改剧情日期时，节点的 `dateFrom` 记录生效时的消息数 |
+| `diary_<slotId>` / `diary_<archiveId>` | 日记（JSON 数组）。`date` 和 `time` 为本机记录时间，`storyDay` 为可选剧情日期 |
 | `diaryAnchor_<id>`（cos）/ `diaryAnchor_<id>_<角色名>`（coss） | 写日记到哪一条消息了 |
 | `slots` / `archives` | 存档列表 |
 | `cast_<id>` | coss 的群成员 |

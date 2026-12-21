@@ -53,11 +53,12 @@ public final class DiaryText {
         String mood = ChatApi.string(entry, "moodHistory");
         if (mood.isEmpty()) mood = ChatApi.string(entry, "mood");
         int mode = DiaryMemory.normalize(entry.optInt("memoryMode"));
-        if (mode != DiaryMemory.RECENT || (!date.isEmpty() && !date.matches("\\d{4}-\\d{2}-\\d{2}"))
+        if (!ChatApi.string(entry,"storyDay").isEmpty() || mode != DiaryMemory.RECENT || (!date.isEmpty() && !date.matches("\\d{4}-\\d{2}-\\d{2}"))
                 || (!time.isEmpty() && !time.matches("\\d{2}:\\d{2}(?::\\d{2})?"))
                 || !plainField(role) || !plainField(mood) || role.endsWith("·")) {
             JSONObject data = new JSONObject().put("date", date).put("time", time)
                     .put("role", role).put("mood", mood).put("memoryMode", mode);
+            if (!ChatApi.string(entry,"storyDay").isEmpty()) data.put("storyDay",entry.optString("storyDay"));
             out.append(METADATA).append(data).append('\n');
             return;
         }
@@ -88,7 +89,7 @@ public final class DiaryText {
 
         String[] lines = text.split("\n", -1);
         boolean ownFormat = SIGNATURE.equals(lines[0]);
-        String date = "", time = "", role = "", mood = "";
+        String date = "", time = "", role = "", mood = "", day = "";
         int mode = DiaryMemory.RECENT;
         StringBuilder body = new StringBuilder();
         boolean foundHeader = false;
@@ -97,7 +98,8 @@ public final class DiaryText {
             Matcher header = HEADER.matcher(line.trim());
             JSONObject data = ownFormat ? readMetadata(line) : null;
             if (data != null || (header.matches() && (ownFormat || isLegacyMetadata(header.group(3).trim())))) {
-                add(result, date, time, role, mood, body.toString(), mode);
+                add(result, date, time, role, mood, body.toString(), mode, day);
+                day = data == null ? "" : ChatApi.string(data,"storyDay");
                 body.setLength(0);
                 foundHeader = true;
                 if (data != null) {
@@ -125,11 +127,11 @@ public final class DiaryText {
             }
         }
         if (foundHeader || ownFormat) {
-            add(result, date, time, role, mood, body.toString(), mode);
+            add(result, date, time, role, mood, body.toString(), mode, day);
         }
         if (result.isEmpty() && !ownFormat) {
             for (String paragraph : text.split("\n\\s*\n")) {
-                add(result, "", "", "", "", paragraph, DiaryMemory.RECENT);
+                add(result, "", "", "", "", paragraph, DiaryMemory.RECENT,"");
             }
         }
         return result;
@@ -164,7 +166,7 @@ public final class DiaryText {
                 if (time.isEmpty() && timestamp.group(2) != null) time = timestamp.group(2);
             }
             add(result, date, time, ChatApi.string(entry, "role"), ChatApi.string(entry, "mood"),
-                    content, DiaryMemory.normalize(entry.optInt("memoryMode")));
+                    content, DiaryMemory.normalize(entry.optInt("memoryMode")),ChatApi.string(entry,"storyDay"));
         }
         return result;
     }
@@ -186,12 +188,13 @@ public final class DiaryText {
     }
 
     private static void add(List<JSONObject> result, String date, String time, String role,
-                            String mood, String body, int mode) throws JSONException {
+                            String mood, String body, int mode,String day) throws JSONException {
         String content = body.trim();
         if (content.isEmpty()) return;
         JSONObject entry = new JSONObject().put("date", date).put("time", time).put("role", role)
                 .put("mood", mood).put("content", content);
         if (mode != DiaryMemory.RECENT) entry.put("memoryMode", mode);
+        if (!day.isEmpty()) entry.put("storyDay",day);
         result.add(entry);
     }
 }
