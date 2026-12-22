@@ -3487,6 +3487,11 @@ public class MainActivity extends Activity {
         box.addView(darkCb);
 
         privacy.addSettings(box, this::newDialog);
+        TextView backupHint = new TextView(this);
+        backupHint.setText("已关闭系统备份。换机或卸载前，请在「存档 → 备份 / 恢复存档」导出。");
+        backupHint.setTextColor(C_TEXT_SUB);
+        backupHint.setTextSize(13);
+        box.addView(backupHint);
         box = GlassSettings.section(glass, page, "模型服务");
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
@@ -3496,12 +3501,17 @@ public class MainActivity extends Activity {
         box.addView(testButton);
         TextView connectionStatus = new TextView(this);
         connectionStatus.setTextColor(C_TEXT_SUB);
+        connectionStatus.setText(ChatApi.ADDRESS_HINT);
         connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         box.addView(connectionStatus);
         testButton.setOnClickListener(v -> {
             String base = emptyTo(baseEt.getText().toString(), DEF_BASE);
             String key = keyEt.getText().toString().trim();
             String model = emptyTo(modelEt.getText().toString(), DEF_MODEL);
+            if (!ChatApi.canUseBase(base, android.os.Build.VERSION.SDK_INT)) {
+                connectionStatus.setText(ChatApi.ADDRESS_ERROR);
+                return;
+            }
             testButton.setEnabled(false);
             connectionStatus.setText("正在测试…");
             new Thread(() -> {
@@ -3590,8 +3600,8 @@ public class MainActivity extends Activity {
                 .show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String base = emptyTo(baseEt.getText().toString(), DEF_BASE);
-            if (!ChatApi.isValidBase(base)) {
-                baseEt.setError("请输入有效的 HTTP 或 HTTPS 地址");
+            if (!ChatApi.canUseBase(base, android.os.Build.VERSION.SDK_INT)) {
+                baseEt.setError(ChatApi.ADDRESS_ERROR);
                 baseEt.requestFocus();
                 return;
             }

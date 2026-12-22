@@ -48,6 +48,10 @@ The script produces `cos.apk` and `coss.apk` in the repository root without Grad
 
 Chats and diaries are stored locally. When generating replies, diary entries, or rewrites, the app sends relevant context to the configured provider. This can include character and player profiles, messages, diary excerpts, long-term memories, and world state. **Private chats limit what characters can see. The model provider still receives the relevant private messages.**
 
+System backup is disabled. Before switching phones or uninstalling, export each save under 人设 (cos) or 存档 (coss) → 备份 / 恢复存档. Exports contain chats and diaries. Re-enter your API key on the new device.
+
+Android 6 requires HTTPS. On Android 7 and newer, HTTP is limited to the exact hosts `localhost`, `127.0.0.1`, and `10.0.2.2` (typically the emulator host). Other LAN endpoints also require HTTPS. Update old HTTP base URLs manually.
+
 Use a trusted HTTPS endpoint. Keep API keys and backups private. The app lock does not encrypt stored data or exports. Your provider sets its own pricing, retention policies, and terms. Check generated details against the original conversation before saving important information.
 
 ## Roadmap

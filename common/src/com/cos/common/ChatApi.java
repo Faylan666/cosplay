@@ -17,6 +17,10 @@ import java.util.List;
 public final class ChatApi {
     private ChatApi() {}
 
+    public static final String ADDRESS_HINT = "请使用 HTTPS。Android 7.0 起仅允许 localhost、127.0.0.1 和模拟器宿主地址 10.0.2.2 使用 HTTP。";
+
+    public static final String ADDRESS_ERROR = "服务地址无效。"+ADDRESS_HINT;
+
     public interface Progress {
         void update(String text);
     }
@@ -36,7 +40,7 @@ public final class ChatApi {
 
     /** Uses a fixed prompt and returns only a diagnostic label, never the response body. */
     public static String testConnection(String base, String key, String model) {
-        if (!isValidBase(base)) return "服务地址无效，请检查 Base URL";
+        if (!isValidBase(base)) return ADDRESS_ERROR;
         if (key.isEmpty()) return "请先填写 API Key";
         try {
             JSONObject message = new JSONObject().put("role", "user").put("content", "Reply with OK.");
@@ -72,24 +76,45 @@ public final class ChatApi {
     }
 
     public static boolean isValidBase(String base) {
+        return canUseBase(base, Integer.MAX_VALUE);
+    }
+
+    // Android 6 has only the global manifest switch. Host exceptions start at API 24.
+    public static boolean canUseBase(String base, int sdk) {
         try {
-            endpoint(base);
-            return true;
-        } catch (Exception e) {
+            URL url = endpoint(base);
+            return sdk >= 24 || "https".equalsIgnoreCase(url.getProtocol());
+        } catch (Exception invalid) {
             return false;
         }
     }
 
     static URL endpoint(String base) throws Exception {
-        URI uri = new URI(base.trim());
-        if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
-                || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
-            throw new IOException("Base URL 必须是有效的 HTTP 或 HTTPS 地址");
+        URI uri;
+        try {
+            uri = new URI(base == null ? "" : base.trim()).parseServerAuthority();
+        } catch (java.net.URISyntaxException invalid) {
+            // Parser exceptions may include credentials, paths or query parameters.
+            throw new IOException(ADDRESS_ERROR);
+        }
+        String host = uri.getHost();
+        boolean secure = "https".equalsIgnoreCase(uri.getScheme());
+        boolean local = "http".equalsIgnoreCase(uri.getScheme()) &&
+                ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "10.0.2.2".equals(host));
+        if ((!secure && !local) || host == null || uri.getRawUserInfo() != null
+                || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535) {
+            throw new IOException(ADDRESS_ERROR);
+        }
+        // Never resolve localhost via DNS or forward a local credential to a system proxy.
+        String authority = uri.getRawAuthority();
+        if (local) {
+            authority = "localhost".equalsIgnoreCase(host) ? "127.0.0.1" : host;
+            if (uri.getPort() > 0) authority += ":" + uri.getPort();
         }
         String path = uri.getRawPath().replaceAll("/+$", "");
         if (!path.endsWith("/chat/completions")) path += "/chat/completions";
         String query = uri.getRawQuery();
-        return new URI(uri.getScheme() + "://" + uri.getRawAuthority() + path
+        return new URI(uri.getScheme() + "://" + authority + path
                 + (query == null ? "" : "?" + query)).toURL();
     }
 
@@ -124,7 +149,9 @@ public final class ChatApi {
 
         private String execute(JSONObject body, Progress progress, int connectTimeout, int readTimeout) throws Exception {
             boolean streaming = progress != null;
-            HttpURLConnection conn = (HttpURLConnection) endpoint(base).openConnection();
+            URL url = endpoint(base);
+            HttpURLConnection conn = (HttpURLConnection) ("http".equalsIgnoreCase(url.getProtocol())
+                    ? url.openConnection(java.net.Proxy.NO_PROXY) : url.openConnection());
             try {
                 synchronized (this) {
                     if (cancelled) throw new IOException("请求已中断");

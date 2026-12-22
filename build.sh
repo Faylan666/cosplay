@@ -86,7 +86,7 @@ javac -parameters -encoding UTF-8 -source 8 -target 8 -nowarn \
       -d build/classes "$MAIN_REL"
 
 # 2) 生成 R.java 并一起编译（目前代码只用 android.R，保留这一步以防以后加资源）
-aapt package -f -m -M AndroidManifest.xml -S res -I "$ANDROID_JAR" \
+aapt package --auto-add-overlay -f -m -M AndroidManifest.xml -S res -S "$ROOT/common/res" -I "$ANDROID_JAR" \
       -J build/classes -F build/unsigned.apk
 for f in $(find build/classes -name 'R.java'); do
   javac -encoding UTF-8 -source 8 -target 8 -nowarn \
