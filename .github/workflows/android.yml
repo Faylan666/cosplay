@@ -16,6 +16,7 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: tests/pom.xml
+      - uses: android-actions/setup-android@v3
       - name: Prepare tools
         run: |
           sdkmanager "platforms;android-34" "build-tools;34.0.0"
