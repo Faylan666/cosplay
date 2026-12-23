@@ -27,10 +27,11 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import static com.cos.common.ContextFilter.*;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.ChatStore;
 import com.cos.common.PagedChat;
-import com.cos.common.ArchiveFiles;
+import com.cos.common.ArchiveTransfer;
 import com.cos.common.ArchiveRecovery;
 import com.cos.common.ArchiveSearch;
 import com.cos.common.CardFiles;
@@ -1556,7 +1557,8 @@ public class MainActivity extends Activity {
             final Role chosen = speaker;
             final int cursor = nextCursor;
             setSending(true);
-            ((PagedChat) log).prepare(copy -> {
+            ((PagedChat) log).prepareTurn(viewers, target, new StoryBook(prefs, aid).dateTimeline(),
+                    alternate, HIST_WINDOW, prefs.getBoolean(StoryRecall.ENABLED, false), copy -> {
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
                 for (int i = 0; i < names.size(); i++)
                     GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
@@ -1892,20 +1894,22 @@ public class MainActivity extends Activity {
         StoryBook book = new StoryBook(prefs,archName());
         String day = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).at(until);
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
-                + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.summary(visible, end, HIST_WINDOW) : "")
+                + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.forTurn(log, visible, end, HIST_WINDOW) : "")
                 + book.withDay(visible,generatingChoice,direct,day)
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
+        final int sanLevel = sanitizeLevel();
         ReplyStyle style = new ReplyStyle();
-        for (int i = Math.max(0, end - HIST_WINDOW); i < end; i++) {
+        int from = Math.max(0, end - HIST_WINDOW);
+        String[] context = PromptBudget.history(visible, from, end);
+        for (int i = from; i < end; i++) {
             JSONObject o = visible.get(i);
             String who = messageWho(o);
             if ("narrator".equals(who)) continue;
             String nm = o.optString("name", "");
             // 只净化发给模型的副本，让角色照着自己写得好的句子往下接
-            final int sanLevel = sanitizeLevel();
             final boolean isUser = "user".equals(who);
-            String original = ChatApi.string(o, "content");
+            String original = context[i - from];
             String body = isUser ? original : sanitizeForContext(original, sanLevel);
             if (!isUser && sanLevel > 0) body = style.clean(nm, body);
             if (TextUtils.isEmpty(body)) {
@@ -1915,7 +1919,7 @@ public class MainActivity extends Activity {
             }
             // 密集档：这条本来就几乎全是口癖，整条不发，别让模型照着学。
             // 只作用于角色/旁白，用户自己说的话一律保留。
-            if (!isUser && dropWholeTurn(o.optString("content", ""), sanLevel)) continue;
+            if (!isUser && dropWholeTurn(original, sanLevel)) continue;
             JSONObject m = new JSONObject();
             // Mark only earlier visible lines. Never save prompt labels to the transcript.
             String channel = i == end - 1 && isUser ? "" : SceneAccess.channel(o);
@@ -1932,132 +1936,9 @@ public class MainActivity extends Activity {
         return end==0 ? msgs : StoryDay.focus(msgs,day,ChatApi.string(visible.get(end-1),"content"));
     }
 
-    /**
-     * 净化强度（设置里可调，用于真机 A/B 与回滚）：
-     *   0 = 关闭：原样发送
-     *   1 = 整句：剔掉「整句/整小句就是口癖」的内容（默认，最保守）
-     *   2 = 密集：整句剔除后，若这条回复里口癖字数占比仍 >= 60%，整条不发
-     */
-    static final int SANITIZE_OFF = 0;
-    static final int SANITIZE_SENTENCE = 1;
-    static final int SANITIZE_AGGRESSIVE = 2;
-
     private int sanitizeLevel() {
         int v = prefs.getInt("sanitizeLevel", SANITIZE_SENTENCE);
         return (v < SANITIZE_OFF || v > SANITIZE_AGGRESSIVE) ? SANITIZE_SENTENCE : v;
-    }
-
-    /**
-     * 需要从上下文里剔掉的口癖（只作用于发给模型的副本，绝不写进 prompt）。
-     *
-     * 不做「不许说这些」的提醒：把禁语写进提示词会提高模型生成它们的概率。
-     * 实测（每组 4 轮）：历史里有口癖时命中率明显更高，历史干净时全零，
-     * 说明决定因素是被模仿的历史样本，而不是提示词措辞。
-     */
-    private static final String[] TIC_PHRASES = {
-            "这句话稳", "比之前的都重", "比之前的都轻", "比之前的都强",
-            "我记下了", "我记得了", "我记住了", "这个账我记住了",
-            "睡吧，我守着", "你去，我跟", "问别人还是问自己",
-            "什么心思都写着", "这句话接的漂亮", "这句话我不接",
-            "行，我认", "他记得这事", "这话我留着", "回去睡",
-            "你这句话我记着", "认你", "我不催你", "认下来",
-            "这话我记下了", "这话我收下了", "说的比谁都响",
-            "认这个", "收不回去", "认得实", "你自己掂量",
-            "不催", "你掂量", "我不拦", "很平", "稳",
-            "比刚才重", "比刚才轻", "比刚才平", "很直", "声音没抖，但比刚才稳",
-    };
-
-    private static final java.util.Set<String> TIC_NORMALIZED = buildTicSet();
-
-    /** 去掉标点与空白，用于口癖比对。 */
-    private static String normalizeForTic(String s) {
-        return s == null ? ""
-                : s.replaceAll("[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\u2026\\.\\s\\u201c\\u201d\\u2018\\u2019\\u300c\\u300d\\u300e\\u300f\\u300a\\u300b\\u3010\\u3011\\-\\u2014]+", "");
-    }
-
-    private static java.util.Set<String> buildTicSet() {
-        java.util.Set<String> set = new java.util.HashSet<>();
-        for (String t : TIC_PHRASES) {
-            String n = normalizeForTic(t);
-            if (!n.isEmpty()) set.add(n);
-        }
-        return set;
-    }
-
-    /** 整个小句就是一句口癖时才算命中，避免误伤正常的句子。 */
-    private static boolean isTicClause(String bare) {
-        String n = normalizeForTic(bare);
-        return !n.isEmpty() && TIC_NORMALIZED.contains(n);
-    }
-
-    /**
-     * 上下文净化：把历史文本里「整句/整小句就是口癖」的内容剔掉。
-     *
-     * 只作用于发给模型的副本，存档原文一点不动，随时可以回看。
-     * 判定顺序：先整句 → 再逐小句。归一化会去掉省略号、引号、括号等包裹字符，
-     * 所以「“你去，我跟。”」「你去，我跟……」也能命中。
-     */
-    private static String sanitizeForContext(String text, int level) {
-        if (TextUtils.isEmpty(text) || level <= SANITIZE_OFF) return text;
-        // 原文本身没有实质文字（例如「……」这种语气停顿）→ 原样保留，不当口癖处理
-        if (normalizeForTic(text).isEmpty()) return text;
-        StringBuilder out = new StringBuilder();
-        for (String sentence : text.split("(?<=[\\u3002\\uff01\\uff1f\\uff1b\\n])")) {
-            String trimmed = sentence.trim();
-            if (trimmed.isEmpty()) continue;
-            // 整句命中：直接丢掉
-            if (isTicClause(trimmed)) continue;
-            StringBuilder keep = new StringBuilder();
-            for (String clause : trimmed.split("(?<=[\\uff0c\\u3001])")) {
-                if (isTicClause(clause)) continue;
-                keep.append(clause);
-            }
-            String r = cleanupResidual(keep.toString());
-            if (!r.isEmpty()) out.append(r);
-        }
-        String result = cleanupResidual(out.toString());
-        return result.isEmpty() ? "" : result;
-    }
-
-    /** 清掉剔除后残留的孤立标点/引号。 */
-    private static String cleanupResidual(String s) {
-        if (s == null) return "";
-        String r = s.replaceAll("[\\u201c\\u201d\\u2018\\u2019\\u300c\\u300d\\u300e\\u300f]+", "");
-        r = r.replaceAll("^[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\s]+", "");
-        r = r.replaceAll("[\\uff0c\\u3001\\uff1b\\uff1a\\s]+$", "");
-        r = r.trim();
-        // 只剩标点/引号的内容等于没内容
-        if (r.replaceAll("[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\u2026\\.\\s\\u201c\\u201d]", "").isEmpty()) return "";
-        return r;
-    }
-
-    /**
-     * 口癖字数占正文的比例，用于「密集」档判断。
-     *
-     * 用区间覆盖而不是简单累加，避免「我不催你」把「不催」重复计一次导致高估。
-     */
-    private static double ticDensity(String text) {
-        String n = normalizeForTic(text);
-        if (n.isEmpty()) return 0.0;
-        boolean[] marked = new boolean[n.length()];
-        for (String t : TIC_NORMALIZED) {
-            if (t.isEmpty()) continue;
-            int from = 0;
-            while (true) {
-                int idx = n.indexOf(t, from);
-                if (idx < 0) break;
-                for (int k = idx; k < idx + t.length(); k++) marked[k] = true;
-                from = idx + 1;
-            }
-        }
-        int hit = 0;
-        for (boolean b : marked) if (b) hit++;
-        return hit / (double) n.length();
-    }
-
-    /** 这一条历史回复是否该整条丢弃（只在「密集」档生效）。 */
-    private static boolean dropWholeTurn(String original, int level) {
-        return level == SANITIZE_AGGRESSIVE && ticDensity(original) >= 0.6;
     }
 
     /** 逐轮模式：叫某一个人说话。 */
@@ -2924,10 +2805,15 @@ public class MainActivity extends Activity {
     }
 
     private ArchiveRecovery.Source recoverySource(String id) {
+        return recoverySource(id, false);
+    }
+
+    private ArchiveRecovery.Source recoverySource(String id, boolean metadataOnly) {
         // Only touch the live archive list on the UI thread.
         for (int index = 0; index < archives.length(); index++) {
             if (!archId(index).equals(id)) continue;
             String metadata = archives.optJSONObject(index).toString();
+            if (metadataOnly) return () -> ArchiveBackup.metadata("coss", new JSONObject(metadata), prefs, id);
             return () -> ArchiveBackup.capture("coss", new JSONObject(metadata), prefs, id, chatStore);
         }
         return () -> { throw new org.json.JSONException("原存档已不存在"); };
@@ -2935,39 +2821,11 @@ public class MainActivity extends Activity {
 
     private void writeArchiveBackup(Uri uri, String id, boolean gzip) {
         if (id == null || !archiveIdUsed(id)) { toast("原存档已不存在"); return; }
-        ArchiveRecovery.Source source = recoverySource(id);
-        new Thread(() -> {
-            String message;
-            try {
-                JSONObject backup = source.capture();
-                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                    ArchiveFiles.write(out, backup, gzip);
-                }
-                message = "存档已备份";
-            } catch (Exception e) {
-                message = "备份失败：" + e.getMessage();
-            } catch (OutOfMemoryError lowMemory) {
-                message = "可用内存不足，备份失败";
-            }
-            final String status = message;
-            ui.post(() -> { if (!isDestroyed()) toast(status); });
-        }).start();
+        new ArchiveTransfer(this, this::newDialog, "导出存档").export(uri, recoverySource(id, true), gzip, chatStore, id);
     }
 
     private void readArchiveBackup(Uri uri) {
-        new Thread(() -> {
-            final JSONObject backup;
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                backup = ArchiveBackup.parse(ArchiveFiles.read(in), "coss");
-            } catch (Exception e) {
-                ui.post(() -> { if (!isDestroyed()) toast("无法导入备份：" + e.getMessage()); });
-                return;
-            } catch (OutOfMemoryError | StackOverflowError limit) {
-                ui.post(() -> { if (!isDestroyed()) toast("存档过大或结构过深，无法恢复"); });
-                return;
-            }
-            ui.post(() -> previewArchiveBackup(backup));
-        }).start();
+        new ArchiveTransfer(this, this::newDialog, "读取存档").read(uri, "coss", this::previewArchiveBackup);
     }
 
     private void previewArchiveBackup(JSONObject backup) {
@@ -3002,16 +2860,24 @@ public class MainActivity extends Activity {
     }
 
     private void restoreArchiveBackup(JSONObject backup, String name) {
-        restoreArchiveBackup(backup, name + "（导入）", false);
+        JSONArray messages = backup.optJSONArray("messages");
+        if (messages.length() >= ChatStore.THRESHOLD) {
+            new ArchiveTransfer(this, this::newDialog, "创建存档副本").stage(chatStore, messages,
+                    token -> restoreArchiveBackup(backup, name + "（导入）", false, token));
+        } else restoreArchiveBackup(backup, name + "（导入）", false);
     }
 
     private void restoreArchiveBackup(JSONObject backup, String name, boolean branch) {
+        restoreArchiveBackup(backup, name, branch, null);
+    }
+
+    private void restoreArchiveBackup(JSONObject backup, String name, boolean branch, String token) {
         try {
             String id = newArchiveId();
             JSONObject entry = new JSONObject().put("id", id).put("name", name);
 
             SharedPreferences.Editor edit = prefs.edit();
-            ArchiveBackup.restore(backup, id, edit);
+            ArchiveBackup.restore(backup, id, edit, token);
             archives.put(entry);
             edit.putString("archives", archives.toString()).apply();
             switchArchive(archives.length() - 1);

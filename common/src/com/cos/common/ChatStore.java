@@ -20,7 +20,7 @@ import java.util.UUID;
  * and a verified database write. The preference is the commit point for migration. */
 public final class ChatStore {
     public interface Migration { void afterBackup(String id, String raw, Runnable worker); }
-    private static final int THRESHOLD = 120;
+    public static final int THRESHOLD = 120;
     private static final String PREFIX = "@chat-v1/";
     private static final int PART = 65536; // Keep even giant messages below CursorWindow limits.
     private final SharedPreferences prefs;
@@ -43,6 +43,7 @@ public final class ChatStore {
     }
 
     private static final class Database extends SQLiteOpenHelper {
+        final java.util.concurrent.atomic.AtomicLong writes = new java.util.concurrent.atomic.AtomicLong();
         Database(Context context) { super(context, "chat.db", null, 1); }
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE lines (chat TEXT, seq INTEGER, part INTEGER, data TEXT NOT NULL,"
@@ -64,6 +65,28 @@ public final class ChatStore {
         String raw = prefs.getString(prefix + id, "");
         if (raw.startsWith(PREFIX)) return rows(raw);
         return ArchiveBackup.storedArray(raw);
+    }
+
+    // Independent reader for manual exports. No migration or mutation of the active chat.
+    void export(String id, JSONObject metadata, java.io.OutputStream out, boolean gzip,
+                ArchiveFiles.Progress progress) throws Exception {
+        long version = database.writes.get();
+        String key = prefix + id;
+        String raw = prefs.getString(key, "");
+        if (!raw.startsWith(PREFIX)) {
+            metadata.put("messages", ArchiveBackup.storedArray(raw));
+            ArchiveFiles.write(out, metadata, gzip, progress);
+            return;
+        }
+        int size = count(id);
+        long last = DatabaseUtils.longForQuery(database.getReadableDatabase(),
+                "SELECT MAX(seq) FROM lines WHERE chat=?", new String[]{raw});
+        if (size <= 0 || last != size - 1) throw new JSONException("聊天记录不连续");
+        PagedChat snapshot = new PagedChat();
+        snapshot.open(size, (from, to) -> rows(raw, from, to), null);
+        ArchiveFiles.write(out, metadata, gzip, progress, snapshot);
+        if (version != database.writes.get() || !raw.equals(prefs.getString(key, "")))
+            throw new JSONException("备份期间聊天记录有变化，请重试");
     }
 
     public int count(String id) throws JSONException {
@@ -217,7 +240,33 @@ public final class ChatStore {
         if (id.equals(retryFull)) retryFull = null;
     }
 
-    private void discard(String token) {
+    // New imports have no live token until the archive list and its metadata are published together.
+    String stage(JSONArray messages, ArchiveFiles.Progress progress) throws Exception {
+        String token = PREFIX + UUID.randomUUID();
+        boolean complete = false;
+        try {
+            replace(token, 0, messages.length(), i -> {
+                if ((i & 255) == 0) {
+                    try { progress.update(i); }
+                    catch (java.io.IOException cancelled) { throw new JSONException("已取消"); }
+                }
+                return messages.getJSONObject(i);
+            }, true);
+            for (int i = 0; i < messages.length(); i += PagedChat.PAGE) {
+                progress.update(messages.length() + i);
+                JSONArray page = rows(token, i, Math.min(i + PagedChat.PAGE, messages.length()));
+                for (int j = 0; j < page.length(); j++)
+                    if (!messages.getJSONObject(i+j).toString().equals(page.getJSONObject(j).toString()))
+                        throw new JSONException("存档校验失败");
+            }
+            complete = true;
+            return token;
+        } finally {
+            if (!complete) discard(token);
+        }
+    }
+
+    void discard(String token) {
         try { database.getWritableDatabase().delete("lines", "chat=?", new String[]{token}); }
         catch (RuntimeException ignored) { /* Never erase the authoritative preference. */ }
     }
@@ -252,6 +301,7 @@ public final class ChatStore {
                     pos = next;
                 }
             }
+            database.writes.incrementAndGet();
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();

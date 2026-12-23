@@ -96,7 +96,22 @@ public final class StoryDay {
 
     static final class Cursor {
         int end;
-        final TreeMap<Integer,String> changes = new TreeMap<>();
+        TreeMap<Integer,String> changes = new TreeMap<>();
+
+        // Seed a worker with just the latest change, never a mutable UI-owned map.
+        Cursor checkpoint() {
+            Cursor seed = new Cursor();
+            seed.end = end;
+            if (!changes.isEmpty()) seed.changes.put(changes.lastKey(), changes.lastEntry().getValue());
+            return seed;
+        }
+
+        void publish(Cursor delta) {
+            if (delta.end <= end) return;
+            if (end == 0) changes = delta.changes;
+            else changes.putAll(delta.changes.tailMap(end));
+            end = delta.end;
+        }
     }
 
     /** Replay only visible events. Cache prefixes per audience, never across a rewind or archive switch. */
@@ -126,6 +141,9 @@ public final class StoryDay {
                 else cache.put(scope,cursor);
             }
         }
+
+        Cursor cursor() { return cursor; }
+        void resume(Cursor checkpoint) { cursor = checkpoint; }
 
         public String at(int end) {
             if (manual.containsKey(end)) return manual.get(end);
@@ -165,7 +183,7 @@ public final class StoryDay {
         JSONObject last = messages.getJSONObject(messages.length()-1);
         if (!"user".equals(last.optString("role"))) return messages;
         JSONObject copy = new JSONObject(last.toString());
-        copy.put("content",last.getString("content")+"\n【本轮日期核对】当前剧情日期已经确定为「"+day+"」。照此作答。");
+        copy.put("content",last.getString("content")+"\n【本轮日期核对】当前剧情日期已经确定为「"+day+"」。保留角色标签，正文只写引号内的日期原文，不加称呼、语气词或标点。");
         return new JSONArray().put(messages.getJSONObject(0)).put(copy);
     }
 

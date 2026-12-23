@@ -22,11 +22,18 @@ public final class ArchiveBackup {
 
     public static JSONObject capture(String app, JSONObject archive, SharedPreferences prefs, String id,
                                      ChatStore store) throws JSONException {
+        String key = ("coss".equals(app) ? "log_" : "history_") + id;
+        return metadata(app, archive, prefs, id)
+                .put("messages", store != null ? store.read(id) : storedArray(prefs, key));
+    }
+
+    public static JSONObject metadata(String app, JSONObject archive, SharedPreferences prefs, String id)
+            throws JSONException {
         boolean group = "coss".equals(app);
         JSONObject file = new JSONObject()
                 .put("format", FORMAT).put("version", VERSION).put("app", app)
                 .put("name", ChatApi.string(archive, "name"))
-                .put("messages", store != null ? store.read(id) : storedArray(prefs, (group ? "log_" : "history_") + id))
+                .put("messages", new JSONArray())
                 .put("diaries", storedArray(prefs, "diary_" + id));
         for (String field : TEXT_FIELDS) file.put(field, prefs.getString(field + "_" + id, ""));
         if (group) {
@@ -50,6 +57,10 @@ public final class ArchiveBackup {
         JSONTokener parser = new JSONTokener(input);
         JSONObject file = new JSONObject(parser);
         if (parser.nextClean() != 0) throw new JSONException("备份末尾含有多余数据");
+        return validate(file, app);
+    }
+
+    static JSONObject validate(JSONObject file, String app) throws JSONException {
         if (!FORMAT.equals(file.optString("format")) || file.optInt("version") != VERSION)
             throw new JSONException("存档格式或版本不受支持");
         if (!app.equals(file.optString("app")))
@@ -79,9 +90,14 @@ public final class ArchiveBackup {
 
     public static void restore(JSONObject file, String id, SharedPreferences.Editor edit)
             throws JSONException {
+        restore(file, id, edit, null);
+    }
+
+    public static void restore(JSONObject file, String id, SharedPreferences.Editor edit, String staged)
+            throws JSONException {
         boolean group = "coss".equals(file.getString("app"));
         JSONArray messages = file.getJSONArray("messages");
-        edit.putString((group ? "log_" : "history_") + id, messages.toString())
+        edit.putString((group ? "log_" : "history_") + id, staged == null ? messages.toString() : staged)
                 .putString("diary_" + id, file.getJSONArray("diaries").toString());
         for (String field : TEXT_FIELDS) edit.putString(field + "_" + id, ChatApi.string(file, field));
         if (group) {

@@ -11,8 +11,23 @@ public final class PromptBudget {
 
     // Short fields keep their full text. Unused space goes to the remaining long fields.
     public static String[] fit(String query, String... fields) {
+        return fitWithin(LIMIT, query, fields);
+    }
+
+    // The current player message must always reach the model verbatim.
+    public static String[] history(List<JSONObject> rows, int from, int end) {
+        if (from >= end) return new String[0];
+        String latest = ChatApi.string(rows.get(end - 1), "content");
+        String[] old = new String[end - from - 1];
+        for (int i = from; i < end - 1; i++) old[i - from] = ChatApi.string(rows.get(i), "content");
+        String[] result = Arrays.copyOf(fitWithin(48000, latest, old), old.length + 1);
+        result[old.length] = latest;
+        return result;
+    }
+
+    private static String[] fitWithin(int left, String query, String[] fields) {
         String[] result = fields.clone();
-        int left = LIMIT, count = fields.length;
+        int count = fields.length;
         boolean[] done = new boolean[count];
         boolean changed;
         do {

@@ -100,17 +100,32 @@ public final class ChatSearch {
     }
 
     static List<Hit> find(List<Row> rows, String keyword, String speaker, boolean favoritesOnly) {
-        return find(rows, keyword, speaker, favoritesOnly, null);
+        return find(rows, keyword, speaker, favoritesOnly, null, null);
     }
 
     private static List<Hit> find(List<Row> rows, String keyword, String speaker, boolean favoritesOnly,
-                                  Set<String> names) {
+                                  Set<String> names, SearchIndex index) {
         List<Hit> hits = new ArrayList<>();
         Pattern pattern = keyword.isEmpty() ? null : Pattern.compile(keyword,
                 Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        SearchIndex.Page building = null;
         for (int i = rows.size() - 1; i >= 0; i--) {
             if (Thread.currentThread().isInterrupted()) break;
+            int page = i / PagedChat.PAGE;
+            if (index != null && (i == rows.size() - 1 || (i + 1) % PagedChat.PAGE == 0)) {
+                SearchIndex.Page saved = index.get(page);
+                if (saved != null && !saved.possible(keyword)) {
+                    names.addAll(saved.speakers);
+                    i = page * PagedChat.PAGE;
+                    continue;
+                }
+                building = saved == null ? new SearchIndex.Page() : null;
+            }
             Row row = rows.get(i);
+            if (building != null) {
+                building.add(row.body, row.speaker);
+                if (i % PagedChat.PAGE == 0) index.complete(page, building);
+            }
             if (names != null) names.add(row.speaker);
             if (favoritesOnly && !row.favorite || speaker != null && !speaker.equals(row.speaker)) continue;
             Matcher match = pattern == null ? null : pattern.matcher(row.body);
@@ -136,6 +151,8 @@ public final class ChatSearch {
     private final ArrayAdapter<Hit> adapter;
     private int selection, revision;
     private Future<?> task;
+    private SearchIndex index;
+    private int indexedRevision;
 
     public static AlertDialog show(ChatControls.Dialogs dialogs, List<JSONObject> messages, String playerName,
                             String mainName, boolean group, boolean favoritesOnly, Jump jump) {
@@ -199,6 +216,7 @@ public final class ChatSearch {
         dialog.setOnShowListener(d -> {
             if (!worker.isShutdown()) return;
             worker = Executors.newSingleThreadExecutor();
+            index = null;
             boolean changed = false;
             for (Row row : rows) {
                 boolean favorite = row.message.optBoolean("favorite");
@@ -250,6 +268,11 @@ public final class ChatSearch {
         status.setText("正在查找…");
         PagedChat snapshot = paged == null ? null : paged.snapshot();
         if (paged != null && options.length == 1) speaker.setEnabled(false);
+        if (paged != null && (index == null || indexedRevision != paged.revision())) {
+            index = new SearchIndex();
+            indexedRevision = paged.revision();
+        }
+        SearchIndex current = index;
         task = worker.submit(() -> {
             try {
                 Set<String> names = new LinkedHashSet<>();
@@ -260,7 +283,7 @@ public final class ChatSearch {
                         return new Row(snapshot.get(i), i + 1, playerName, mainName, group);
                     }
                 };
-                List<Hit> hits = find(source, keyword, name, starred, snapshot == null ? null : names);
+                List<Hit> hits = find(source, keyword, name, starred, snapshot == null ? null : names, current);
                 if (!Thread.currentThread().isInterrupted()) query.post(() -> {
                     if (revision != version) return;
                     if (snapshot != null) {

@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import org.json.JSONObject;
+import org.json.JSONArray;
+import java.util.Iterator;
 
 /** Only full-archive transfers use the larger limit. Check both physical and expanded size. */
 public final class ArchiveFiles {
@@ -39,15 +41,19 @@ public final class ArchiveFiles {
         return word;
     }
 
-    public static String read(InputStream in) throws IOException {
+    static Reader reader(InputStream in) throws IOException {
         if (in == null) throw new IOException("无法打开存档");
         // Allow gzip headers and minor compression overhead on incompressible data.
         BufferedInputStream raw = new BufferedInputStream(bounded(in, LIMIT + 1024 * 1024));
         InputStream decoded = header(raw) == 0x1f8b ? new GZIPInputStream(raw) : raw;
-        try (BufferedInputStream content = new BufferedInputStream(bounded(decoded, LIMIT))) {
-            int bom = header(content);
-            Charset charset = (bom == 0xfeff || bom == 0xfffe) ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8;
-            Reader reader = new InputStreamReader(content, charset.newDecoder());
+        BufferedInputStream content = new BufferedInputStream(bounded(decoded, LIMIT));
+        int bom = header(content);
+        Charset charset = (bom == 0xfeff || bom == 0xfffe) ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8;
+        return new InputStreamReader(content, charset.newDecoder());
+    }
+
+    public static String read(InputStream in) throws IOException {
+        try (Reader reader = reader(in)) {
             StringBuilder text = new StringBuilder();
             char[] chunk = new char[8192];
             int n;
@@ -59,9 +65,18 @@ public final class ArchiveFiles {
 
     /** Leave the caller's output open so a recovery file can be synced before atomic rename. */
     public static void write(OutputStream out, JSONObject data, boolean gzip) throws IOException {
+        write(out, data, gzip, count -> {});
+    }
+
+    interface Progress { void update(int count) throws IOException; }
+
+    static void write(OutputStream out, JSONObject data, boolean gzip, Progress progress) throws IOException {
+        write(out, data, gzip, progress, null);
+    }
+
+    static void write(OutputStream out, JSONObject data, boolean gzip, Progress progress,
+                      java.util.List<JSONObject> messages) throws IOException {
         if (out == null || data == null) throw new IOException("无法写入存档");
-        String json = data.toString();
-        if (json == null) throw new IOException("存档数据无效");
         OutputStream sink = new FilterOutputStream(out) {
             @Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); }
             @Override public void close() throws IOException { flush(); }
@@ -79,8 +94,34 @@ public final class ArchiveFiles {
             }
             @Override public void close() throws IOException { encoded.close(); }
         }, StandardCharsets.UTF_8)) {
-            for (int i = 0; i < json.length(); i += 8192)
-                writer.write(json, i, Math.min(json.length() - i, 8192));
+            writer.write('{');
+            Iterator<String> keys = data.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                writer.write(JSONObject.quote(key));
+                writer.write(':');
+                Object value = data.opt(key);
+                if (value instanceof JSONArray) {
+                    JSONArray array = (JSONArray) value;
+                    writer.write('[');
+                    boolean paged = messages != null && "messages".equals(key);
+                    int length = paged ? messages.size() : array.length();
+                    for (int i = 0; i < length; i++) {
+                        if ((i & 255) == 0 && "messages".equals(key)) progress.update(i);
+                        if (i > 0) writer.write(',');
+                        writeValue(writer, paged ? messages.get(i) : array.opt(i));
+                    }
+                    writer.write(']');
+                } else writeValue(writer, value);
+                if (keys.hasNext()) writer.write(',');
+            }
+            writer.write('}');
         }
+    }
+
+    private static void writeValue(Writer writer, Object value) throws IOException {
+        String json = value instanceof String ? JSONObject.quote((String)value) : String.valueOf(value);
+        if (json == null) throw new IOException("存档数据无效");
+        writer.write(json);
     }
 }

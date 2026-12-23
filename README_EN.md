@@ -56,11 +56,7 @@ Use a trusted HTTPS endpoint. Keep API keys and backups private. The app lock do
 
 ## Roadmap
 
-These are proposed improvements with no scheduled release dates.
-
-- Make it easier to trace recalled facts to their sources and correct outdated memories.
-- Speed up search, backup, and recovery for large saves.
-- Automate builds and regression tests for both apps.
+See the [development roadmap](ROADMAP.md) and [changelog](CHANGELOG.md) for long conversation improvements.
 
 ## License
 

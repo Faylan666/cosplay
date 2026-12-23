@@ -100,6 +100,16 @@ public final class StoryRecall {
         }
     }
 
+    /** Reuse a prepared excerpt only for the exact visible list that produced it. */
+    public static String forTurn(List<JSONObject> log, List<JSONObject> visible, int end, int window) {
+        SceneAccess.Window prepared = log instanceof PagedChat ? ((PagedChat)log).window : null;
+        if (prepared != null && prepared.recap != null && prepared.limit == window + LOOKBACK) {
+            if (prepared.viewers == null && visible == log && end == prepared.end) return prepared.recap;
+            if (prepared.rows == visible && end == visible.size()) return prepared.recap;
+        }
+        return summary(visible, end, window);
+    }
+
     public static String summary(List<JSONObject> visible, int end, int window) {
         end = Math.min(end, visible.size());
         int until = end - window;

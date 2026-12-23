@@ -1,0 +1,39 @@
+name: Android
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ROBOLECTRIC_DIR: ${{ github.workspace }}/.test-deps
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: tests/pom.xml
+      - name: Prepare tools
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          bash tests/dependencies.sh
+      - name: Build and verify both packages
+        run: |
+          bash build.sh cos
+          bash build.sh coss
+          sha256sum cos.apk coss.apk > SHA256SUMS
+      - name: Run regression tests
+        shell: bash
+        run: |
+          export ANDROID_JSON_JAR="$ROBOLECTRIC_DIR/android-json-0.0.20131108.vaadin1.jar"
+          bash tests/run.sh |& tee tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-checks
+          path: |
+            tests.log
+            SHA256SUMS

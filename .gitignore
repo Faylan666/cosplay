@@ -3,3 +3,5 @@
 *.apk
 *.jks
 *.keystore
+*.apk.idsig
+/.test-deps/

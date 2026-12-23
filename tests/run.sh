@@ -40,6 +40,6 @@ if [[ "$mode" != jvm ]]; then
     mkdir "$work/ui"
     javac -encoding UTF-8 -proc:none -cp "$cp" -d "$work/ui" tests/ui/*.java
     mapfile -t tests < <(test_classes tests/ui/*Test.java)
-    java -Xmx1900m -cp "$cp" -Drobolectric.offline=true -Drobolectric.dependency.dir="$deps/sdk" \
+    java -Xmx1900m -Dcos.stress="${COS_STRESS:-false}" -cp "$cp" -Drobolectric.offline=true -Drobolectric.dependency.dir="$deps/sdk" \
         org.junit.runner.JUnitCore "${tests[@]}"
 fi

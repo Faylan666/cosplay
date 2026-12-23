@@ -70,3 +70,21 @@ bash build.sh coss
 | `key` / `base` / `model` | API 配置 |
 
 **修改日记时**，先读取最新存储，修改后再整表写回。切换存档时如果直接写回内存中的旧快照，可能覆盖后台刚生成的日记。
+
+## 自动化与压力测试
+
+在装有 JDK 21、Android SDK、Maven、curl 和 unzip 的环境中，可以按下面的步骤准备依赖。首次准备需要联网。日常回归使用本地依赖和模拟请求，不会消耗模型额度。
+
+```bash
+export ROBOLECTRIC_DIR="$PWD/.test-deps"
+bash tests/dependencies.sh
+export ANDROID_JSON_JAR="$ROBOLECTRIC_DIR/android-json-0.0.20131108.vaadin1.jar"
+bash build.sh cos
+bash build.sh coss
+bash tests/run.sh
+COS_STRESS=true bash tests/run.sh ui
+```
+
+`LongChatTest` 默认使用 500 条消息，启用压力模式后分别生成 5 万条和 10 万条消息。测试覆盖压缩导出、解析、入库校验、分页加载、后台准备和首次日期及关系读取。输出中的堆占用是进度回调时采样的整个 JVM 已用堆，包含测试框架及未回收对象。准备耗时不含模型请求和网络传输。
+
+GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志和当次构建的 SHA-256 校验文件。CI 使用临时调试签名。覆盖安装时应使用与目标设备上旧包一致的签名。

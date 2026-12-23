@@ -59,8 +59,10 @@ public final class DiaryPrompt {
         if (!day.isEmpty()) material.put("本篇剧情日期",day);
         String name = playerName.trim();
         if (!name.isEmpty()) material.put("玩家名字", name);
-        String instructions = INSTRUCTIONS + "只在片段明确给出玩家性别时才可用对应代词。否则只用玩家名字或省略主语，全文不用他、她、TA。姓名可以重复。";
+        String instructions = INSTRUCTIONS + "只在片段明确给出玩家性别时才可用对应代词。否则用玩家名字、你或省略主语，全文不用他、她、TA。姓名可以重复。";
         instructions += "本篇剧情日期是片段发生的时间，已由应用单独显示。不要在正文里重复日期或推算天数，当日就是这一篇的日期。回忆只记作回忆，未到的日子只记作计划。";
+        instructions += "发言者标为「我」的就是日记作者本人。原文若用作者姓名写自己的动作，改成第一人称「我」，不要照抄成第三人称。不要把其他人的动作改成自己的。";
+        if (name.isEmpty()) instructions += "未填写玩家名字。提及发言者「玩家」时统一写成「你」，不要把发言者标签抄进日记。";
         if (style > 0 && style < STYLES.length) instructions += "文风：" + STYLES[style] + "，不补充事实。";
         JSONArray messages = new JSONArray()
                 .put(new JSONObject().put("role", "system").put("content", instructions))

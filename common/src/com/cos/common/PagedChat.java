@@ -39,6 +39,37 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     public interface ReadJob { void run(PagedChat snapshot); }
 
+    SceneAccess.Window window;
+    private StoryDay.Clock warming;
+    private int warmEnd;
+
+    /** Capture all mutable inputs before dispatch. Only publish for the same archive revision. */
+    public void prepareTurn(List<String> viewers, String direct, JSONArray timeline, boolean alternate,
+                            int historyWindow, boolean recall, ReadJob relationships, Runnable ready, Runnable failed) {
+        List<String> audience = viewers == null ? null : new ArrayList<>(viewers);
+        int end = alternate ? ReplyChoices.player(this) + 1 : size();
+        StoryDay.Cursor live = new StoryDay.Clock(this, audience, direct, timeline).cursor();
+        StoryDay.Cursor delta = live.checkpoint();
+        int limit = historyWindow + (recall ? StoryRecall.LOOKBACK : 0);
+        SceneAccess.Window recent = new SceneAccess.Window(audience, direct, end, limit);
+        prepare(copy -> {
+            StoryDay.Clock clock = new StoryDay.Clock(copy, audience, direct, timeline);
+            clock.resume(delta);
+            copy.warming = clock;
+            copy.warmEnd = end;
+            relationships.run(copy);
+            copy.warming = null;
+            clock.at(end);
+            if (audience != null) recent.rows = SceneAccess.recent(copy, audience, direct, end, limit);
+            if (recall) recent.recap = audience == null ? StoryRecall.summary(copy, end, historyWindow)
+                    : StoryRecall.summary(recent.rows, recent.rows.size(), historyWindow);
+        }, () -> {
+            live.publish(delta);
+            window = recent;
+            ready.run();
+        }, failed);
+    }
+
     // Prepare cold relationship replays outside the UI thread. Checkpoints are immutable.
     public void prepare(ReadJob work, Runnable ready, Runnable failed) {
         int version = revision();
@@ -55,7 +86,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
                     } else failed.run();
                 });
             } catch (RuntimeException invalid) { main.post(failed); }
-        }, "chat-relationships").start();
+        }, "chat-prepare").start();
     }
 
     public boolean paged() { return reader != null; }
@@ -65,6 +96,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     int cachedPages() { return cache.size(); }
 
     void open(int length, Reader source, Runnable onFailure) throws JSONException {
+        window = null;
         dayCursors.clear();
         int from = Math.max(0, length - PAGE);
         JSONArray recent = source.read(from, length);
@@ -90,7 +122,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     private static final String[] READ_FIELDS = {
-        "who", "role", "content", "name", "speakerId", "privateTo", "privateName", "audience", "favorite"
+        "who", "role", "content", "name", "speakerId", "privateTo", "privateName", "audience", "limitedAudience", "favorite"
     };
 
     /** Background readers have their own cache and no access to live mutable JSON. */
@@ -130,6 +162,11 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
                 page = reader.read(first, Math.min(prefix, first + PAGE));
                 pagesRead++;
                 cache.put(first, page);
+                // Reuse pages already loaded for relationship replay. row() now hits this
+                // cached page only. An incomplete replay is finished by clock.at(end).
+                if (warming != null && warming.cursor().end >= first
+                        && warming.cursor().end < Math.min(warmEnd, first + page.length()))
+                    warming.row(Math.min(warmEnd, first + page.length()) - 1);
             } catch (JSONException | RuntimeException invalid) {
                 broken = true;
                 if (unavailable == null) throw new IllegalStateException("聊天读取失败", invalid);
@@ -148,6 +185,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     void changed(int index) {
+        window = null;
         dayCursors.clear();
         cache.remove(index / PAGE * PAGE);
         checkpoints.clear();
@@ -178,11 +216,13 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     @Override public void add(int index, JSONObject item) {
         if (index != size()) throw new UnsupportedOperationException("聊天只能在末尾追加");
+        window = null;
         tail.add(item);
         modCount++;
     }
 
     @Override protected void removeRange(int from, int to) {
+        window = null;
         dayCursors.clear();
         if (from < 0 || from > to || to != size()) throw new UnsupportedOperationException();
         Iterator<RoleState.Checkpoint> cursors = checkpoints.values().iterator();
@@ -199,6 +239,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     @Override public void clear() {
+        window = null;
         dayCursors.clear();
         checkpoints.clear();
         reader = null;

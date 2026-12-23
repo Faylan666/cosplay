@@ -34,9 +34,26 @@ public final class SceneAccess {
         return visibleLine.has("audience") ? "【群聊】" : "";
     }
 
+    static final class Window {
+        final List<String> viewers;
+        final String direct;
+        final int end, limit;
+        List<JSONObject> rows;
+        String recap;
+        Window(List<String> viewers, String direct, int end, int limit) {
+            this.viewers = viewers;
+            this.direct = direct;
+            this.end = end;
+            this.limit = limit;
+        }
+    }
+
     /** Walk backwards until we have enough visible messages for the prompt. */
     public static List<JSONObject> recent(List<JSONObject> log, Collection<String> viewers, String direct,
                                           int end, int limit) {
+        Window cached = log instanceof PagedChat ? ((PagedChat) log).window : null;
+        if (cached != null && cached.rows != null && cached.end == end && cached.limit == limit
+                && cached.direct.equals(direct) && cached.viewers.equals(viewers)) return cached.rows;
         List<JSONObject> rows = new ArrayList<>();
         for (int i = Math.min(end, log.size()) - 1; i >= 0 && rows.size() < limit; i--) {
             JSONObject row = log.get(i);
