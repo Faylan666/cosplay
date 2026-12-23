@@ -11,7 +11,7 @@ done
 for version in 6.0.1_r3-robolectric-r1 14-robolectric-10818077 15-robolectric-12650502; do
     name="android-all-instrumented-$version-i7.jar"
     if [[ ! -s "$deps/sdk/$name" ]]; then
-        curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$version-i7/$name" \
+        curl -fsSL --retry 3 "${MAVEN_CENTRAL:-https://repo.maven.apache.org/maven2}/org/robolectric/android-all-instrumented/$version-i7/$name" \
             -o "$deps/sdk/$name.part"
         mv "$deps/sdk/$name.part" "$deps/sdk/$name"
     fi
