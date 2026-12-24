@@ -40,18 +40,27 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     public interface ReadJob { void run(PagedChat snapshot); }
 
     SceneAccess.Window window;
+    EventMemory events;
     private StoryDay.Clock warming;
     private int warmEnd;
 
     /** Capture all mutable inputs before dispatch. Only publish for the same archive revision. */
     public void prepareTurn(List<String> viewers, String direct, JSONArray timeline, boolean alternate,
                             int historyWindow, boolean recall, ReadJob relationships, Runnable ready, Runnable failed) {
+        prepareTurn(viewers, direct, timeline, alternate, historyWindow, recall, false, relationships, ready, failed);
+    }
+
+    public void prepareTurn(List<String> viewers, String direct, JSONArray timeline, boolean alternate,
+                            int historyWindow, boolean recall, boolean remember, ReadJob relationships,
+                            Runnable ready, Runnable failed) {
         List<String> audience = viewers == null ? null : new ArrayList<>(viewers);
         int end = alternate ? ReplyChoices.player(this) + 1 : size();
         StoryDay.Cursor live = new StoryDay.Clock(this, audience, direct, timeline).cursor();
         StoryDay.Cursor delta = live.checkpoint();
         int limit = historyWindow + (recall ? StoryRecall.LOOKBACK : 0);
         SceneAccess.Window recent = new SceneAccess.Window(audience, direct, end, limit);
+        EventMemory previous = events;
+        EventMemory[] built = new EventMemory[1];
         prepare(copy -> {
             StoryDay.Clock clock = new StoryDay.Clock(copy, audience, direct, timeline);
             clock.resume(delta);
@@ -61,11 +70,13 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
             copy.warming = null;
             clock.at(end);
             if (audience != null) recent.rows = SceneAccess.recent(copy, audience, direct, end, limit);
-            if (recall) recent.recap = audience == null ? StoryRecall.summary(copy, end, historyWindow)
-                    : StoryRecall.summary(recent.rows, recent.rows.size(), historyWindow);
+            if (remember) built[0] = EventMemory.scan(copy, end, audience, direct, timeline, previous);
+            if (recall) recent.recap = audience == null ? EventMemory.recap(copy, end, historyWindow, built[0])
+                    : EventMemory.recap(recent.rows, recent.rows.size(), historyWindow, built[0]);
         }, () -> {
             live.publish(delta);
             window = recent;
+            events = built[0];
             ready.run();
         }, failed);
     }
@@ -97,6 +108,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     void open(int length, Reader source, Runnable onFailure) throws JSONException {
         window = null;
+        events = null;
         dayCursors.clear();
         int from = Math.max(0, length - PAGE);
         JSONArray recent = source.read(from, length);
@@ -122,7 +134,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     private static final String[] READ_FIELDS = {
-        "who", "role", "content", "name", "speakerId", "privateTo", "privateName", "audience", "limitedAudience", "favorite"
+        "who", "role", "content", "name", "speakerId", "privateTo", "privateName", "audience", "limitedAudience", "favorite", EventMemory.NOTE, EventMemory.OMIT
     };
 
     /** Background readers have their own cache and no access to live mutable JSON. */
@@ -186,6 +198,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     void changed(int index) {
         window = null;
+        events = null;
         dayCursors.clear();
         cache.remove(index / PAGE * PAGE);
         checkpoints.clear();
@@ -223,6 +236,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     @Override protected void removeRange(int from, int to) {
         window = null;
+        events = null;
         dayCursors.clear();
         if (from < 0 || from > to || to != size()) throw new UnsupportedOperationException();
         Iterator<RoleState.Checkpoint> cursors = checkpoints.values().iterator();
@@ -240,6 +254,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     @Override public void clear() {
         window = null;
+        events = null;
         dayCursors.clear();
         checkpoints.clear();
         reader = null;

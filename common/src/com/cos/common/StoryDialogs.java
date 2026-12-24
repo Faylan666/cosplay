@@ -10,6 +10,23 @@ import static com.cos.common.StoryBook.*;
 
 public final class StoryDialogs {
     private final StoryBook book;
+    private ChatNavigator navigator;
+
+    public StoryDialogs withNavigator(ChatNavigator navigator) {
+        this.navigator = navigator;
+        return this;
+    }
+
+    private boolean sourceMatches(JSONObject item, int at) {
+        if (at < 0 || at >= log.size()) return false;
+        JSONObject row = log.get(at);
+        if (!MemoryRules.shared(row, members) || player(row).isEmpty()) return false;
+        String digest = ChatApi.string(item, "sourceDigest");
+        if (!digest.isEmpty()) return digest.equals(DiarySource.digest(log, at, at+1));
+        String quote = MemoryRules.unquote(ChatApi.string(item, "text"));
+        return !quote.isEmpty() && player(row).contains(quote);
+    }
+
     private final ChatControls.Dialogs dialogs;
     private final List<JSONObject> log;
     private final Context ctx;
@@ -176,7 +193,20 @@ public final class StoryDialogs {
                 open(timeline);
             }).setNegativeButton("取消", (x, y) -> open(timeline)).show();
         });
+        int at = item.optInt("sourceLine") - 1;
+        if (!timeline && index < 0 && sourceMatches(item, at))
+            put(item, "sourceDigest", DiarySource.digest(log,at,at+1));
+        Button jump = new Button(ctx);
+        if (!timeline && at >= 0 && navigator != null) {
+            jump.setText("核对并跳转原文");
+            col.addView(jump,1);
+        }
         AlertDialog dialog = builder.show();
+        jump.setOnClickListener(v -> {
+            if (!sourceMatches(item,at)) { toast("原消息已变更或不可见"); return; }
+            dialog.dismiss();
+            navigator.showSource(at);
+        });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             JSONObject value = new JSONObject();
             if (timeline) {
@@ -189,7 +219,7 @@ public final class StoryDialogs {
                 String text = fields[0].getText().toString().trim();
                 if (text.isEmpty() || book.contains(text, index)) { toast("内容为空或已经存在"); return; }
                 value = memory(type.getSelectedItemPosition(), text, lock.isChecked());
-                for (String key : new String[]{"sourceLine", "clue"}) if (item.has(key)) put(value, key, item.opt(key));
+                for (String key : new String[]{"sourceLine", "sourceDigest", "clue"}) if (item.has(key)) put(value, key, item.opt(key));
                 int choice = duration.getSelectedItemPosition();
                 int days = choice == 1 ? 1 : choice == 2 ? 7 : choice == 3 ? 30 : 0;
                 long until = choice == 0 ? expiry : days == 0 ? 0 : System.currentTimeMillis() + days * 86400000L;

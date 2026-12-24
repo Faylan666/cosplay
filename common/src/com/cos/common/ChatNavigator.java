@@ -218,9 +218,18 @@ public final class ChatNavigator {
         }
     }
 
+    void showSource(int index) {
+        if (index < 0 || index >= messages.size()) return;
+        reset();
+        highlight(messages.get(index), 0, 0);
+    }
+
     private void jump(JSONObject message, int offset, int length) {
+        if (results != null) highlight(message, offset, length);
+    }
+
+    private void highlight(JSONObject message, int offset, int length) {
         clearHighlight();
-        if (results == null) return;
         if (scroll.findViewWithTag(message) == null) {
             int index = messages.indexOf(message);
             if (index < 0) return;

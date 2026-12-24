@@ -39,6 +39,8 @@ import com.cos.common.ChatApi;
 import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.StoryBook;
+import com.cos.common.EventMemory;
+import com.cos.common.EventDialogs;
 import com.cos.common.StoryDay;
 import com.cos.common.StoryRecall;
 import com.cos.common.StoryDialogs;
@@ -780,13 +782,19 @@ public class MainActivity extends Activity {
             if (sending || slotId(activeSlot).equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
             if (!history.contains(message)) { toast("消息已变化"); return; }
             String original = message.optString("content");
+            Object previousNote = message.opt("eventNote");
+            Object previousOmit = message.opt("eventOmit");
             try {
+                if (!original.equals(value)) {
+                    message.remove("eventNote");
+                    message.remove("eventOmit");
+                }
                 message.put("content", value);
                 saveChanged(message);
                 renderHistory();
                 offerRetry();
             } catch (org.json.JSONException | RuntimeException e) {
-                try { message.put("content", original); } catch (org.json.JSONException ignored) {}
+                try { message.put("content", original).put("eventNote", previousNote).put("eventOmit", previousOmit); } catch (org.json.JSONException ignored) {}
                 toast("修改失败，已保留原文");
             }
         });
@@ -911,6 +919,7 @@ public class MainActivity extends Activity {
             setSending(true);
             ((PagedChat) history).prepareTurn(null, "", new StoryBook(prefs, sid).dateTimeline(),
                     alternate, HIST_WINDOW, prefs.getBoolean(StoryRecall.ENABLED, false),
+                    prefs.getBoolean(EventMemory.key(sid), false),
                     copy -> RoleState.evaluate(base, copy, name, false, alternate),
                     () -> {
                         if (isCurrent(generation, sid)) startTurn(slotIndex, generation, sid);
@@ -1013,8 +1022,8 @@ public class MainActivity extends Activity {
             sysBuf.append("2. 旁白通常 1~2 句，不必每轮都写。\n");
             sysBuf.append("3. 主角台词占主体，客串角色通常不超过一个。\n");
             sysBuf.append("4. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
-            if (prefs.getBoolean(StoryRecall.ENABLED, false))
-                sysBuf.append(StoryRecall.forTurn(history, history, end, HIST_WINDOW));
+            sysBuf.append(EventMemory.context(history, history, end, null, "", book.dateTimeline(), HIST_WINDOW,
+                    prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(slotId(slotIndex)), false)));
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
@@ -1315,7 +1324,7 @@ public class MainActivity extends Activity {
         String pending = DiaryBatch.pendingLabel(history, diaryAnchor(id), null);
         String write = "现在写一篇 · " + pending + "，每篇最多 " + diarySpan() + " 条";
 
-        StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, slotId(activeSlot)), this::newDialog, history);
+        StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, slotId(activeSlot)), this::newDialog, history).withNavigator(navigator);
         newDialog()
                 .setTitle("\u65e5\u8bb0 \u00b7 " + slotName(activeSlot) + "\uff08" + readDiaries(slotId(activeSlot)).size() + " \u7bc7\uff09")
                 .setItems(new String[]{
@@ -1325,6 +1334,7 @@ public class MainActivity extends Activity {
                         "\u5bfc\u51fa\u65e5\u8bb0\uff08txt\uff09",
                         "预览发送给模型的记忆",
                         stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
+                        "记忆 2.0 · 事件与章节",
                         "\u6e05\u7a7a\u672c\u5b58\u6863\u65e5\u8bb0"
                 }, (d, which) -> {
                     if (which == 0) viewDiaries();
@@ -1343,6 +1353,9 @@ public class MainActivity extends Activity {
                     else if (which == 7) diaryCalendar();
                     else if (which == 8) chooseStyle();
                     else if (which == 9) stories.world();
+                    else if (which == 10) new EventDialogs(this, prefs, id, this::newDialog, history,
+                            navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(slotId(activeSlot)))
+                            .open(null, null);
                     else clearDiaries();
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))
@@ -1717,6 +1730,8 @@ public class MainActivity extends Activity {
 
     private void showMemoryPreview() {
         String block = buildMemoryBlock(activeSlot);
+        if (prefs.getBoolean(EventMemory.key(slotId(activeSlot)), false))
+            block = "记忆 2.0 已开启。请在「日记 → 记忆 2.0 → 预览召回内容与来源」核对事件。以下只展示原有记忆与回顾。\n" + block;
         if (prefs.getBoolean(StoryRecall.ENABLED, false))
             block += StoryRecall.summary(history, history.size(), HIST_WINDOW);
         block += new StoryBook(prefs, slotId(activeSlot)).datedContext(history,false,history,history.size(),null,"");
@@ -1832,7 +1847,7 @@ public class MainActivity extends Activity {
         if (activeSlot >= saveSlots.length()) activeSlot = saveSlots.length() - 1;
         else if (activeSlot > idx) activeSlot--;
         SharedPreferences.Editor removed = prefs.edit().remove("history_" + sid).remove("diary_" + sid).remove(ChatDraft.key(sid))
-                .remove("relation_" + sid).remove("memories_" + sid).remove("timeline_" + sid).remove("diaryStyles_" + sid)
+                .remove("relation_" + sid).remove(EventMemory.key(sid)).remove("memories_" + sid).remove("timeline_" + sid).remove("diaryStyles_" + sid)
                 .remove("world_" + sid).remove("scene_" + sid)
                 .remove("sinceDiary_" + sid).remove("diaryAnchor_" + sid)
                 .remove("me_name_" + sid).remove("me_persona_" + sid)

@@ -40,6 +40,8 @@ import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.SceneAccess;
 import com.cos.common.StoryBook;
+import com.cos.common.EventMemory;
+import com.cos.common.EventDialogs;
 import com.cos.common.StoryDay;
 import com.cos.common.StoryRecall;
 import com.cos.common.StoryDialogs;
@@ -492,7 +494,7 @@ public class MainActivity extends Activity {
         if (removingCurrent) cancelChat();
         android.content.SharedPreferences.Editor ed = prefs.edit()
                 .remove("cast_" + id).remove("log_" + id).remove("diary_" + id)
-                .remove("memories_" + id).remove("timeline_" + id).remove("diaryStyles_" + id)
+                .remove(EventMemory.key(id)).remove("memories_" + id).remove("timeline_" + id).remove("diaryStyles_" + id)
                 .remove("world_" + id).remove("scene_" + id)
                 .remove("me_name_" + id).remove("me_persona_" + id)
                 .remove(ChatDraft.key(id));
@@ -838,6 +840,8 @@ public class MainActivity extends Activity {
                     List<Diary> selected = selectedDiaries(cast.get(which), activeArch, false);
                     List<JSONObject> shared = SceneAccess.recent(log, presentIds(), "", log.size(), promptWindow());
                     StringBuilder preview = new StringBuilder(new StoryBook(prefs, archName()).datedContext(shared,false,log,log.size(),presentIds(),""));
+                    if (prefs.getBoolean(EventMemory.key(archName()), false))
+                        preview.append("记忆 2.0 已开启。请在「日记 → 记忆 2.0」按群聊或私聊范围预览事件。\n");
                     if (prefs.getBoolean(StoryRecall.ENABLED, false)) {
                         preview.append("以下剧情摘录按当前在场成员的共同可见范围预览，发言后会重新选取。\n")
                                 .append(StoryRecall.summary(shared, shared.size(), HIST_WINDOW));
@@ -1322,13 +1326,19 @@ public class MainActivity extends Activity {
             if (sending || archName().equals(diaryTarget)) { toast("请等生成结束再编辑"); return; }
             if (!log.contains(message)) { toast("消息已变化"); return; }
             String original = message.optString("content");
+            Object previousNote = message.opt("eventNote");
+            Object previousOmit = message.opt("eventOmit");
             try {
+                if (!original.equals(value)) {
+                    message.remove("eventNote");
+                    message.remove("eventOmit");
+                }
                 message.put("content", value);
                 saveChanged(message);
                 renderLog();
                 offerRetry();
             } catch (org.json.JSONException | RuntimeException e) {
-                try { message.put("content", original); } catch (org.json.JSONException ignored) {}
+                try { message.put("content", original).put("eventNote", previousNote).put("eventOmit", previousOmit); } catch (org.json.JSONException ignored) {}
                 toast("修改失败，已保留原文");
             }
         });
@@ -1558,7 +1568,8 @@ public class MainActivity extends Activity {
             final int cursor = nextCursor;
             setSending(true);
             ((PagedChat) log).prepareTurn(viewers, target, new StoryBook(prefs, aid).dateTimeline(),
-                    alternate, HIST_WINDOW, prefs.getBoolean(StoryRecall.ENABLED, false), copy -> {
+                    alternate, HIST_WINDOW, prefs.getBoolean(StoryRecall.ENABLED, false),
+                    prefs.getBoolean(EventMemory.key(aid), false), copy -> {
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
                 for (int i = 0; i < names.size(); i++)
                     GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
@@ -1894,7 +1905,8 @@ public class MainActivity extends Activity {
         StoryBook book = new StoryBook(prefs,archName());
         String day = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).at(until);
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
-                + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.forTurn(log, visible, end, HIST_WINDOW) : "")
+                + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), HIST_WINDOW,
+                    prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(archName()), false))
                 + book.withDay(visible,generatingChoice,direct,day)
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
@@ -2205,7 +2217,7 @@ public class MainActivity extends Activity {
 
         List<String> everyone = new ArrayList<>();
         for (Role role : cast) everyone.add(role.uid);
-        StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, archName()), this::newDialog, log, everyone);
+        StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, archName()), this::newDialog, log, everyone).withNavigator(navigator);
         int total = readDiaries(archId(activeArch)).size();
         String[] ops = {
                 "\u67e5\u770b\u65e5\u8bb0\uff08\u5171 " + total + " \u7bc7\uff09",
@@ -2215,6 +2227,7 @@ public class MainActivity extends Activity {
                 "\u53d1\u8a00\u6a21\u5f0f\uff1a" + (roundRobin ? "\u9010\u8f6e" : "\u53f0\u524d") + "\uff08\u70b9\u6b64\u5207\u6362\uff09",
                 "预览发送给模型的记忆",
                 stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
+                "记忆 2.0 · 事件与章节",
                 "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0"
         };
         newDialog()
@@ -2237,6 +2250,12 @@ public class MainActivity extends Activity {
                     else if (which == 8) diaryCalendar();
                     else if (which == 9) chooseStyle();
                     else if (which == 10) stories.world();
+                    else if (which == 11) {
+                        java.util.Map<String,String> names = new java.util.LinkedHashMap<>();
+                        for (Role role : cast) names.put(role.uid, role.name);
+                        new EventDialogs(this, prefs, id, this::newDialog, log, navigator, this::saveChanged,
+                                () -> sending || id.equals(diaryTarget) || !id.equals(archName())).open(presentIds(), names);
+                    }
                     else confirmClearDiaries();
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))

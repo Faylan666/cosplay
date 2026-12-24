@@ -15,7 +15,7 @@ public final class DiarySource {
     }
 
     // Hash only the selected messages. Discarding alternate replies must not invalidate the link.
-    private static String digest(List<JSONObject> log, int from, int end) {
+    static String digest(List<JSONObject> log, int from, int end) {
         try {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             for (int i = from; i < end; i++) {

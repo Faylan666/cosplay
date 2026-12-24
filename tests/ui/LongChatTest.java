@@ -32,7 +32,7 @@ public class LongChatTest {
     private static JSONObject archive(int n) throws Exception {
         JSONArray rows = new JSONArray();
         for (int i = 0; i < n; i++) {
-            String text = i % 1000 == 0 ? "次日早晨，我来到了车站。" : "候车厅里的旅客陆续登上列车。🌧 " + i;
+            String text = i % 1000 == 0 ? "次日早晨，我来到了车站。我们约定在码头见面。" : "候车厅里的旅客陆续登上列车。🌧 " + i;
             rows.put(new JSONObject().put("who", i % 2 == 0 ? "user" : "assistant").put("content", text));
         }
         return new JSONObject().put("format", "cos-archive").put("app", "cos").put("version", 1)
@@ -73,7 +73,7 @@ public class LongChatTest {
         long start = System.nanoTime();
         int[] done = {0};
         JSONObject base = new JSONObject();
-        log.prepareTurn(null, "", null, false, 24, true, copy -> RoleState.evaluate(base, copy, "林", false, false),
+        log.prepareTurn(null, "", null, false, 24, true, true, copy -> RoleState.evaluate(base, copy, "林", false, false),
                 () -> done[0]++, () -> fail("prepare"));
         long dispatch = System.nanoTime() - start;
         while (done[0] == 0 && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(180)) {
@@ -84,6 +84,8 @@ public class LongChatTest {
         assertEquals("第" + ((n + 999) / 1000 + 1) + "天", new StoryDay.Clock(log,null,"",null).at(n));
         RoleState.evaluate(base, log, "林", false, false);
         assertNotNull(log.window.recap);
+        assertNotNull(log.events);
+        assertTrue(EventMemory.context(log,log,n,null,"",null,24,true,true).contains("码头"));
         assertSame(log.window.recap, StoryRecall.forTurn(log, log, n, 24));
         assertEquals(1, log.pagesRead());
         System.out.println(n + " rows, dispatch us=" + dispatch / 1000 + ", ready ms="
@@ -113,7 +115,7 @@ public class LongChatTest {
         for (String target : new String[]{"a", "", "a"}) {
             List<String> viewers = target.isEmpty() ? Arrays.asList("a","b") : Collections.singletonList("a");
             boolean[] done = {false};
-            log.prepareTurn(viewers, target, null, false, 24, false, copy -> {},
+            log.prepareTurn(viewers, target, null, false, 24, false, true, copy -> {},
                     () -> done[0] = true, () -> fail("prepare"));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (!done[0] && System.nanoTime() < deadline) {

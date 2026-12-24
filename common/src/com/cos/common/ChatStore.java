@@ -226,6 +226,18 @@ public final class ChatStore {
                 return false;
             }
         }
+        String memoryKey = "memories_" + id;
+        String rawMemories = prefs.getString(memoryKey, "");
+        if (!rawMemories.isEmpty()) {
+            try {
+                JSONArray entries = ArchiveBackup.storedArray(rawMemories);
+                for (int i = 0; i < entries.length(); i++) {
+                    entries.getJSONObject(i).remove("sourceLine");
+                    entries.getJSONObject(i).remove("sourceDigest");
+                }
+                edit.putString(memoryKey, entries.toString());
+            } catch (JSONException invalid) { return false; }
+        }
         clear(id, edit.putString(prefix + id, "[]"));
         return true;
     }
