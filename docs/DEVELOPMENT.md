@@ -61,7 +61,8 @@ bash build.sh coss
 | 键 | 内容 |
 |---|---|
 | `history_<slotId>` / `log_<archiveId>` | 聊天记录（JSON 数组）或指向 SQLite 记录的 `@chat-v1/` 标识 |
-| `timeline_<id>` | 本存档的剧情时间线，最后一个节点是最近保存的世界状态。修改剧情日期时，节点的 `dateFrom` 记录生效时的消息数 |
+| `timeline_<id>` | 本存档的剧情时间线，最后一个节点是最近保存的世界状态。修改剧情日期或时间时，节点的 `dateFrom` 记录生效时的消息数 |
+| `showStoryClock` | 应用内顶部剧情时钟的显示开关，默认开启，不影响时间推算或模型上下文 |
 | `diary_<slotId>` / `diary_<archiveId>` | 日记（JSON 数组）。`date` 和 `time` 为本机记录时间，`storyDay` 为可选剧情日期 |
 | `diaryAnchor_<id>`（cos）/ `diaryAnchor_<id>_<角色名>`（coss） | 写日记到哪一条消息了 |
 | `slots` / `archives` | 存档列表 |
@@ -95,3 +96,10 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - `EventMemory` 从已选中的玩家消息建立索引。按参与者 ID、私聊对象和日期时间线区分范围，校验可见性后再提取和处理更正。不处理超过 4,096 个 UTF-16 代码单元的单条原话。事件文本节选至 220 个代码单元左右，最多索引 768 条。聊天原文不受此限制。
 - `PagedChat.prepareTurn` 在后台更新索引，复用相同范围下的历史前缀。修改消息、截断和切换存档会清空索引。持久化的是消息及其校正，应用重启后从原文重新生成索引。旧版未记录在场范围的群聊继续按原有可见性规则处理。
 - 回归用例见 `EventMemoryTest`、`EventDialogsTest` 和 `LongChatTest`。压力模式同时开启动态回顾和事件记忆。
+
+## 剧情时间与日历
+
+- `StoryDay.Clock` 按原消息下标和可见范围计算日期、钟点和冲突提醒。`moment(end)` 包含在该边界生效的手动校时，`row(index)` 只返回这一行所属日期。时钟只解析玩家开头的场景提示。分页记录按范围复用增量游标，后台结果须通过版本检查。
+- `StoryBar` 展示公共时钟，私聊请求另用该角色的可见范围。世界状态对全群共享。切换存档、编辑原文、截断时不能复用旧游标。历史分支仅保留 `dateFrom < end` 的日期及钟点字段。
+- `StoryCalendar` 复用 `EventMemory` 的有效事件，跳过过时和停用项。群聊共享日记逐段核对原文摘要值和剧情日期，个人视角匹配作者 ID。真实记录时间只用于原日记日历。
+- 回归入口包括 `StoryClockTest`、`StoryDayTest`、`WorldEditorTest` 和 `LongChatTest`。联网模型检查使用虚构聊天，密钥仅运行时输入。

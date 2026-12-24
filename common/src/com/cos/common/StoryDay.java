@@ -10,12 +10,20 @@ public final class StoryDay {
     private static final String NUM = "[0-9]{1,5}|[一二两三四五六七八九十]{1,3}";
     private static final Pattern DATE = Pattern.compile("(?:(\\d{4})[-年/])?(\\d{1,2})[月/-](\\d{1,2})[日号]?");
     private static final Pattern DAY = Pattern.compile("第("+NUM+")天");
+    private static final String PART="凌晨|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|深夜|一早|夜里|夜晚|清早|午夜|黄昏";
+    private static final String HOUR="(?:[01]?\\d|2[0-3]|[一二两三四五六七八九十零]{1,3})";
+    private static final String EXACT=HOUR+"(?:[:：][0-5]\\d|点(?:半|[0-5]?\\d分)?)";
+    private static final Pattern TIME = Pattern.compile("("+PART+")?("+HOUR+")(?:[:：]([0-5]\\d)|点(半|[0-5]?\\d分)?)");
+    private static final Pattern HOURS = Pattern.compile("("+NUM+"|几)(?:个)?小时后|半小时后");
+    private static final Pattern WEEK = Pattern.compile("("+NUM+")(?:个)?(?:星期|周)(?:过去了|后)");
     private static final Pattern MOVE = Pattern.compile("次日|翌日|隔天|第二天|第2天|("+NUM+")(?:天|日)后");
+    private static final String SEP = "[\\s】）)\\]，,。！!：:·、*]";
     private static final Pattern HEAD = Pattern.compile(
             "^[【（(\\[＊*#\\s]*(?:(剧情日期|剧情时间|日期|时间来到|时间跳到|时间推进到|时间推进至|时间跳转到|转眼间到了|转眼到了|今天是|现在是|更正日期)[：: ]*)?"
-            +"("+DATE+"|第(?:"+NUM+")天|次日|翌日|隔天|(?:"+NUM+")(?:天|日)后)"
-            +"(?:(?:凌晨|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|深夜|一早|夜里|夜晚|清早)"
-            +"|(?=$|[\\s】）)\\]，,。！：:·、*]))");
+            +"("+DATE+"|第(?:"+NUM+")天|"+MOVE+"|"+WEEK+"|"+HOURS+"|睡了一觉|(?:"+PART+")?(?:"+EXACT+")|"+PART+")"
+            +"(?=$|"+SEP+"|"+PART+"|"+EXACT+")");
+    private static final Pattern FOLLOW = Pattern.compile("^[ ·，,]*((?:"+PART+")?(?:"+EXACT+")|"+PART+")(?![0-9])");
+    private static final Pattern PLAN = Pattern.compile("^(如果|要是|假如|假设|可能|也许|再说|见面|见吧|见[。！!]|咱们|到时候|怎么样|好吗|是否|会不会|我们再|我们去|我们要|我们约好|我想起|我记得|我要|我想去|我打算|打算|计划|约定|记得|再去|再来|去|见$|再见|要去|回忆|倒叙|闪回|梦里)");
     private static int number(String s) {
         if (Character.isDigit(s.charAt(0))) return Integer.parseInt(s);
         s = s.replace('两','二');
@@ -55,48 +63,146 @@ public final class StoryDay {
         Matcher head = HEAD.matcher(text);
         if (!head.find()) return null;
         String token = head.group(2);
-        boolean explicit = head.group(1)!=null || text.matches("(?s)^[【（(\\[].*");
-        if (!explicit && (MOVE.matcher(token).matches() || DATE.matcher(token).matches()) && head.end()==token.length()) {
-            String tail = text.substring(head.end()).replaceFirst("^[\\s，,：:]+","");
-            if (MOVE.matcher(token).matches() && tail.startsWith("我们约好")) return null;
-            if (tail.matches("(?s)^(如果|要是|假如|可能|也许|再说|见面|见吧|见[。！!]|咱们|到时候|怎么样|好吗|是否|会不会|我们再|我们去|我们要|我想起|我记得).*")
-                    || tail.matches("(?s).*[?？]$")) return null;
+        String tail = text.substring(head.end());
+        boolean explicit = head.group(1)!=null || "【（([".indexOf(text.charAt(0))>=0;
+        String scene=FOLLOW.matcher(tail).replaceFirst("").replaceFirst("^[\\s，,：:】）)\\]]+","");
+        if (scene.matches("(?s)^[（(【]?(?:回忆|倒叙|闪回|梦境|假设).*")) return null;
+        if (!explicit) {
+            if (text.endsWith("?") || text.endsWith("？") || token.matches("\\d{1,2}[-/]\\d{1,2}")) return null;
+            if (token.equals("一点")) return null;
+            if (PLAN.matcher(scene).find() && !(DATE.matcher(token).matches() && scene.startsWith("我们约好")))
+                return null;
         }
-        if (!explicit && DATE.matcher(token).matches() && (text.endsWith("?") || text.endsWith("？")
-                || token.matches("\\d{1,2}[-/]\\d{1,2}"))) return null;
         return head;
     }
 
-    // Relative headers have already advanced the clock. Only rewrite a copy of the prompt.
+    // Resolve relative days only. Keep sleep and elapsed hours as evidence in the diary.
     static String forDiary(String content) {
         Matcher head = heading(content);
-        if (head==null || !MOVE.matcher(head.group(2)).matches()) return content;
+        if (head==null || ordinal(head)) return content;
+        String token=head.group(2);
+        if (!MOVE.matcher(token).matches() && !WEEK.matcher(token).matches()) return content;
         String text=content.trim();
         return text.substring(0,head.start(2))+"当日"+text.substring(head.end(2));
     }
 
-    static String advance(String previous, String content) {
-        Matcher head=heading(content);
-        if (head==null) return previous;
-        String token = head.group(2);
-        Matcher move = MOVE.matcher(token);
-        boolean ordinal = token.startsWith("第") && (head.group(1)!=null || content.trim().startsWith("【"));
-        if (move.matches() && !ordinal) {
-            int delta = move.group(1)==null ? 1 : number(move.group(1));
-            if (delta<=0) return previous;
-            Matcher day = DAY.matcher(previous), date = DATE.matcher(previous);
-            if (date.matches()) return date(date,delta);
-            if (previous.isEmpty() || day.matches())
-                return "第"+((previous.isEmpty()?1:number(day.group(1)))+delta)+"天";
-            return normalize(previous+"后"+delta+"天");
+    private static boolean ordinal(Matcher head) {
+        return head.group(2).startsWith("第") && (head.group(1)!=null || head.group().startsWith("【"));
+    }
+
+    private static String plus(String previous, int delta) {
+        if (delta<=0) return previous;
+        Matcher day = DAY.matcher(previous), date = DATE.matcher(previous);
+        if (date.matches()) return date(date,delta);
+        if (previous.isEmpty() || day.matches())
+            return "第"+((previous.isEmpty()?1:number(day.group(1)))+delta)+"天";
+        return normalize(previous+"后"+delta+"天");
+    }
+
+    private static int minutes(String text) {
+        Matcher m = TIME.matcher(text);
+        if (!m.matches()) return -1;
+        int h = m.group(2).equals("零") ? 0 : number(m.group(2));
+        if (h>23 || h==0 && !m.group(2).matches("0|00|零")) return -1;
+        String part = m.group(1);
+        if (part!=null) {
+            if (h<12 && (part.matches("下午|傍晚|晚上|夜里|夜晚|深夜|黄昏") || part.equals("中午") && h<=5)) h+=12;
+            else if (h==12 && part.matches("凌晨|午夜|晚上|深夜|夜里")) h=0;
         }
-        String next = normalize(token);
-        return next.isEmpty() ? previous : next;
+        int min=m.group(3)!=null ? Integer.parseInt(m.group(3)) : m.group(4)==null ? 0 :
+                "半".equals(m.group(4)) ? 30 : Integer.parseInt(m.group(4).replace("分",""));
+        return h*60+min;
+    }
+
+    private static String format(int min) {
+        return String.format(Locale.US,"%02d:%02d",min/60%24,min%60);
+    }
+
+    public static final class Moment {
+        public final String day, time, warning;
+        private final boolean moved;
+        Moment(String day, String time, String warning, boolean moved) {
+            this.day=day;
+            this.time=time;
+            this.warning=warning;
+            this.moved=moved;
+        }
+        public String displayTime() {
+            int min=minutes(time);
+            if (min<0) return time;
+            int h=min/60;
+            return (h<5?"凌晨":h<9?"早晨":h<12?"上午":h<14?"中午":h<18?"下午":h<19?"傍晚":h<22?"晚上":"深夜")
+                    +" "+format(min);
+        }
+        boolean same(Moment other) {
+            return day.equals(other.day) && time.equals(other.time) && moved==other.moved && warning.equals(other.warning);
+        }
+    }
+    private static final Moment EMPTY = new Moment("","","",false);
+
+    static String advance(String previous, String content) {
+        return tick(new Moment(previous,"","",false),content).day;
+    }
+
+    static Moment tick(Moment before, String content) {
+        Matcher head=heading(content);
+        if (head==null) return before.moved || !before.warning.isEmpty()
+                ? new Moment(before.day,before.time,"",false) : before;
+        String token=head.group(2), day=before.day, time=before.time, warning="";
+        Matcher move=MOVE.matcher(token), week=WEEK.matcher(token), hours=HOURS.matcher(token);
+        String tail=content.substring(0,Math.min(content.length(),120)).trim().substring(head.end());
+        Matcher next=FOLLOW.matcher(tail);
+        String specified=next.find()?next.group(1):"";
+        boolean moved=false;
+        if ((move.matches() && !ordinal(head)) || week.matches()) {
+            int delta=week.matches()?7*number(week.group(1)):move.group(1)==null?1:number(move.group(1));
+            if (delta<=0) return before;
+            day=plus(day,delta);
+            moved=delta==1;
+            time="";
+        } else if (token.equals("睡了一觉")) {
+            if (minutes(time)>=18*60 || time.matches("傍晚|晚上|夜里|夜晚|深夜|黄昏")) {
+                day=plus(day,1);
+                time="早晨";
+                moved=true;
+            } else time="睡醒后（时刻未定）";
+        } else if (hours.matches()) {
+            int min=minutes(time);
+            int delta=hours.group(1)==null ? 30 : number(hours.group(1))*60;
+            if (min<0 || delta<=0) {
+                day=plus(day,delta/1440);
+                time=token+"（时刻未定）";
+            } else {
+                int total=min+delta;
+                day=plus(day,total/1440);
+                time=format(total);
+            }
+        } else if (DATE.matcher(token).matches() || DAY.matcher(token).matches()) {
+            String value=normalize(token);
+            if (value.isEmpty()) return before;
+            Matcher oldDay=DAY.matcher(day), newDay=DAY.matcher(value);
+            if (oldDay.matches() && newDay.matches() && number(oldDay.group(1))>number(newDay.group(1))
+                    || day.matches("\\d{4}-\\d\\d-\\d\\d") && value.matches("\\d{4}-\\d\\d-\\d\\d") && day.compareTo(value)>0)
+                warning="日期倒退 · 原为 "+day;
+            if (!value.equals(day)) time="";
+            day=value;
+        } else specified=token;
+        // Two narrated days can be intentional. Suppress only consecutive bare day headings.
+        moved = moved && content.length()<=120 && tail.substring(specified.isEmpty()?0:next.end()).matches(SEP+"*");
+        if (moved && before.moved)
+            return new Moment(before.day,before.time,"疑似重复换日，已保留前一次日期",true);
+        if (!specified.isEmpty()) {
+            int min=minutes(specified);
+            if (min<0 && !specified.matches(PART)) return before;
+            if (day.equals(before.day) && min>=0 && minutes(before.time)>min) warning="时刻倒退 · 原为 "+before.time;
+            time=min>=0?format(min):specified;
+        }
+        return new Moment(day,time,warning,moved);
     }
 
     static final class Cursor {
         int end;
-        TreeMap<Integer,String> changes = new TreeMap<>();
+        TreeMap<Integer,Moment> changes = new TreeMap<>();
 
         // Seed a worker with just the latest change, never a mutable UI-owned map.
         Cursor checkpoint() {
@@ -119,7 +225,7 @@ public final class StoryDay {
         private final List<JSONObject> rows;
         private final Collection<String> viewers;
         private final String direct;
-        private final Map<Integer,String> manual = new HashMap<>();
+        private final Map<Integer,Moment> manual = new HashMap<>();
         private Cursor cursor = new Cursor();
 
         public Clock(List<JSONObject> rows, Collection<String> viewers, String direct, JSONArray timeline) {
@@ -129,11 +235,12 @@ public final class StoryDay {
             if (timeline!=null) for (int i=0;i<timeline.length();i++) {
                 JSONObject state=timeline.optJSONObject(i);
                 if (state!=null && state.optInt("dateFrom",-1)>=0)
-                    manual.put(state.optInt("dateFrom"),normalize(ChatApi.string(state,"剧情日期")));
+                    manual.put(state.optInt("dateFrom"),new Moment(normalize(ChatApi.string(state,"剧情日期")),
+                            ChatApi.string(state,"剧情时间"),"",false));
             }
             if (rows instanceof PagedChat) {
                 JSONArray key = new JSONArray().put(viewers==null ? null : new JSONArray(viewers)).put(direct);
-                for (Map.Entry<Integer,String> e:manual.entrySet()) key.put(e.getKey()).put(e.getValue());
+                for (Map.Entry<Integer,Moment> e:manual.entrySet()) key.put(e.getKey()).put(e.getValue().day).put(e.getValue().time);
                 String scope=key.toString();
                 Map<String,Cursor> cache = ((PagedChat)rows).dayCursors;
                 Cursor old = cache.get(scope);
@@ -145,24 +252,27 @@ public final class StoryDay {
         Cursor cursor() { return cursor; }
         void resume(Cursor checkpoint) { cursor = checkpoint; }
 
-        public String at(int end) {
+        public String at(int end) { return moment(end).day; }
+        public String row(int index) { return read(index).day; }
+
+        public Moment moment(int end) {
             if (manual.containsKey(end)) return manual.get(end);
-            return end==0 ? "" : row(end-1);
+            return end==0 ? EMPTY : read(end-1);
         }
 
-        public String row(int index) {
-            Map.Entry<Integer,String> change=cursor.changes.floorEntry(index);
-            String day=change==null ? "" : change.getValue();
+        private Moment read(int index) {
+            Map.Entry<Integer,Moment> change=cursor.changes.floorEntry(index);
+            Moment day=change==null ? EMPTY : change.getValue();
             while (cursor.end<=index) {
                 int i=cursor.end;
                 JSONObject row=rows.get(i);
                 if (rows instanceof PagedChat && ((PagedChat)rows).broken())
-                    return "";
-                String next=manual.containsKey(i) ? manual.get(i) : day;
+                    return EMPTY;
+                Moment next=manual.containsKey(i) ? manual.get(i) : day;
                 if ("user".equals(DiarySource.speakerRole(row))
                         && (viewers==null || SceneAccess.visible(row,viewers,direct)))
-                    next=advance(next,ChatApi.string(row,"content"));
-                if (!next.equals(day)) cursor.changes.put(i,next);
+                    next=tick(next,ChatApi.string(row,"content"));
+                if (!next.same(day)) cursor.changes.put(i,next);
                 cursor.end++;
                 day=next;
             }

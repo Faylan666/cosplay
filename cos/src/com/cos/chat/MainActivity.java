@@ -39,6 +39,7 @@ import com.cos.common.ChatApi;
 import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.StoryBook;
+import com.cos.common.StoryBar;
 import com.cos.common.EventMemory;
 import com.cos.common.EventDialogs;
 import com.cos.common.StoryDay;
@@ -341,6 +342,8 @@ public class MainActivity extends Activity {
         root.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        storyBar = new StoryBar(root, prefs, history, this::refreshClock, this::editClock, C_TEXT_SUB);
+
         View divider = new View(this);
         divider.setBackgroundColor(C_BORDER);
         root.addView(divider, new LinearLayout.LayoutParams(
@@ -523,6 +526,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderHistory() {
+        refreshClock();
         navigator.reset();
         appearance.select(slotId(activeSlot));
         choiceRow = null;
@@ -985,7 +989,8 @@ public class MainActivity extends Activity {
         JSONArray msgs = new JSONArray();
         int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
         StoryBook book = new StoryBook(prefs,slotId(slotIndex));
-        String day = new StoryDay.Clock(history,null,"",book.dateTimeline()).at(end);
+        StoryDay.Moment moment = new StoryDay.Clock(history,null,"",book.dateTimeline()).moment(end);
+        String day = moment.day;
         String mainName = slotName(slotIndex);
         JSONObject slot = slot(slotIndex);
         String persona = slot == null ? "" : slot.optString("persona", "");
@@ -1027,7 +1032,7 @@ public class MainActivity extends Activity {
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
-            sysBuf.append(book.withDay(history,generatingChoice,"",day));
+            sysBuf.append(book.withClock(history,generatingChoice,"",moment));
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
@@ -1126,6 +1131,7 @@ public class MainActivity extends Activity {
     private void saveHistory() { saveHistory(false); }
 
     private void saveHistory(boolean tail) {
+        refreshClock();
         try {
             if (chatStore != null) chatStore.save(slotId(activeSlot), history, tail);
             else prefs.edit().putString("history_" + slotId(activeSlot), new JSONArray(history).toString()).apply();
@@ -1318,6 +1324,15 @@ public class MainActivity extends Activity {
     }
 
     /** 日记面板。 */
+    private StoryBar storyBar;
+    private void refreshClock() {
+        if (storyBar != null) storyBar.update(slotId(activeSlot), null);
+    }
+
+    private void editClock() {
+        new StoryDialogs(new StoryBook(prefs, slotId(activeSlot)), this::newDialog, history).world();
+    }
+
     private void showDiaryMenu() {
         String id = slotId(activeSlot);
         ChatApi.Request running = id.equals(diaryTarget) ? diaryRequest : null;
@@ -1334,7 +1349,7 @@ public class MainActivity extends Activity {
                         "\u5bfc\u51fa\u65e5\u8bb0\uff08txt\uff09",
                         "预览发送给模型的记忆",
                         stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
-                        "记忆 2.0 · 事件与章节",
+                        "记忆 2.0 · 事件与章节", "剧情日历", storyBar.option(),
                         "\u6e05\u7a7a\u672c\u5b58\u6863\u65e5\u8bb0"
                 }, (d, which) -> {
                     if (which == 0) viewDiaries();
@@ -1353,9 +1368,13 @@ public class MainActivity extends Activity {
                     else if (which == 7) diaryCalendar();
                     else if (which == 8) chooseStyle();
                     else if (which == 9) stories.world();
-                    else if (which == 10) new EventDialogs(this, prefs, id, this::newDialog, history,
-                            navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(slotId(activeSlot)))
-                            .open(null, null);
+                    else if (which == 10 || which == 11) {
+                        EventDialogs events = new EventDialogs(this, prefs, id, this::newDialog, history,
+                                navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(slotId(activeSlot)));
+                        if (which == 10) events.open(null, null);
+                        else events.calendar(null, null, i -> showDiaryDetail(id, i, readDiaries(id).get(i)));
+                    }
+                    else if (which == 12) storyBar.toggle();
                     else clearDiaries();
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))

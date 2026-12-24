@@ -125,4 +125,49 @@ public class WorldEditorTest {
         latest();
         assertEquals("新车站", new StoryBook(prefs, id).current().getString("所在地点"));
     }
+
+    @Test public void soloClock() throws Exception { clock(false); }
+    @Test public void groupClock() throws Exception { clock(true); }
+
+    private void clock(boolean group) throws Exception {
+        SharedPreferences prefs=RuntimeEnvironment.getApplication().getSharedPreferences(group?"coss":"cos",0);
+        JSONArray log=new JSONArray().put(ReplyChoices.line("user","","【2028年2月28日 23:40】我们初遇在车站。"))
+                .put(ReplyChoices.line("user","","两小时后，我们到了。"));
+        JSONArray diaries=new JSONArray().put(new JSONObject().put("ownerId","a").put("role","林")
+                .put("storyDay","2028-02-28").put("content","初遇日记").put("sources",DiarySource.capture(
+                        java.util.Collections.singletonList(log.getJSONObject(0)),0,1)));
+        if (group) log.put(ReplyChoices.line("user","","【2038年1月1日】我们约定保密。").put("privateTo","a"));
+        prefs.edit().putString("key","offline").putString(group?"archives":"slots","[{\"id\":\"test\",\"name\":\"林\"}]")
+                .putString("cast_test","[{\"uid\":\"a\",\"name\":\"林\"},{\"uid\":\"b\",\"name\":\"梅\"}]")
+                .putString("diary_test",diaries.toString()).putString(group?"log_test":"history_test",log.toString()).commit();
+        Activity app=group ? Robolectric.buildActivity(com.coss.group.MainActivity.class).setup().get()
+                : Robolectric.buildActivity(com.cos.chat.MainActivity.class).setup().get();
+        StoryBar bar=(StoryBar)field(app,"storyBar");
+        assertTrue(bar.getText().toString(),bar.getText().toString().contains("2028-02-29  ·  凌晨 01:40"));
+        bar.performLongClick();
+        assertEquals(View.GONE,bar.getVisibility());
+        call(app,"showDiaryMenu",new Class<?>[]{});
+        choose(latest(),group?13:12);
+        assertEquals(View.VISIBLE,bar.getVisibility());
+        bar.performClick();
+        AlertDialog edit=latest();
+        View form=edit.getWindow().getDecorView();
+        EditText time=(EditText)find(form,"剧情时间");
+        assertEquals("01:40",time.getText().toString());
+        time.setText("21:30");
+        ((EditText)find(form,"所在地点")).setText("白桦车站");
+        ((EditText)find(form,"环境与天气")).setText("小雨");
+        edit.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        latest();
+        assertTrue(bar.getText().toString(),bar.getText().toString().contains("晚上 21:30  ·  白桦车站  ·  小雨"));
+        call(app,"showDiaryMenu",new Class<?>[]{});
+        choose(latest(),group?12:11);
+        if (group) choose(latest(),0);
+        assertEquals(1,latest().getListView().getCount());
+        assertEquals("2028-02-28  ·  1 篇日记  ·  1 件事",latest().getListView().getItemAtPosition(0));
+        choose(latest(),0);
+        assertTrue(latest().getListView().getItemAtPosition(1).toString().contains("初遇日记"));
+        choose(latest(),0);
+        assertEquals("跳转原文",latest().getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+    }
 }

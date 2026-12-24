@@ -22,7 +22,7 @@ public final class StoryBook {
     }
 
     String preview(List<JSONObject> rows, Collection<String> members) {
-        String day=new StoryDay.Clock(rows,members,"",timeline).at(rows.size());
+        StoryDay.Moment day=new StoryDay.Clock(rows,members,"",timeline).moment(rows.size());
         return context(rows,false,true,System.currentTimeMillis(),"",day);
     }
 
@@ -31,10 +31,10 @@ public final class StoryBook {
     /** Resolve against original indices, then rank memories using only visible chat. */
     public String datedContext(List<JSONObject> visible, boolean alternate, List<JSONObject> rows, int end,
                                Collection<String> viewers, String direct) {
-        return withDay(visible,alternate,direct,new StoryDay.Clock(rows,viewers,direct,timeline).at(end));
+        return withClock(visible,alternate,direct,new StoryDay.Clock(rows,viewers,direct,timeline).moment(end));
     }
 
-    public String withDay(List<JSONObject> visible, boolean alternate, String direct, String day) {
+    public String withClock(List<JSONObject> visible, boolean alternate, String direct, StoryDay.Moment day) {
         return context(visible,alternate,false,System.currentTimeMillis(),direct,day);
     }
 
@@ -144,15 +144,16 @@ public final class StoryBook {
     }
 
     String context(List<JSONObject> log, boolean alternate, boolean explain, long now) {
-        return context(log, alternate, explain, now, "", "");
+        return context(log, alternate, explain, now, "", null);
     }
 
     /** Rank shared memories locally for just the current recipient. Never store the private query. */
     public String chatContext(List<JSONObject> visible, boolean alternate, String direct) {
-        return context(visible, alternate, false, System.currentTimeMillis(), direct,"");
+        return context(visible, alternate, false, System.currentTimeMillis(), direct,null);
     }
 
-    private String context(List<JSONObject> log, boolean alternate, boolean explain, long now, String direct, String day) {
+    private String context(List<JSONObject> log, boolean alternate, boolean explain, long now, String direct, StoryDay.Moment moment) {
+        String day=moment==null ? "" : moment.day;
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
         StringBuilder query = new StringBuilder();
         String last = "";
@@ -207,6 +208,10 @@ public final class StoryBook {
             }
             put(snapshot,FIELDS[0],day);
         }
+        if (moment!=null && !moment.time.isEmpty()) {
+            if (day.isEmpty()) snapshot=current();
+            put(snapshot,FIELDS[1],moment.time);
+        }
         String event = describe(snapshot);
         if (!event.isEmpty()) out.append("【当前世界状态 · 最近确认的剧情节点】\n").append(event)
                 .append("这是已确认的共享剧情。问到现在何时、身在何处，按剧情日期、剧情时间和所在地点作答。")
@@ -221,6 +226,8 @@ public final class StoryBook {
                 .append("。这是已经算好换日后的当前日期，次日、几天后等跳转已经计入，不能再加一次。")
                 .append("只给出第几天时不要推算公历日期。记录时间不是剧情日期。回忆、假设和计划均不改变当前日期。")
                 .append("问当前日期时直接回答，禁止补写前后事件相隔几天或把旧事说成昨天。\n");
+        if (moment!=null && !moment.time.isEmpty()) out.append("【本轮时刻】").append(moment.displayTime())
+                .append("。时间跳转已经计入，勿重复推进。时刻未定时不要编造钟点。\n");
         if (!day.isEmpty() && StoryDay.dateOnly(last))
             out.append("本轮只用一个角色按规定格式回答日期「").append(day)
                     .append("」，不写旁白、动作、地点、解释或其他发言。\n");

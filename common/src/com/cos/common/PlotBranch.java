@@ -6,6 +6,21 @@ import java.util.*;
 public final class PlotBranch {
     private PlotBranch() {}
 
+    // Only anchored date/time values can be placed safely before a historical fork.
+    private static String clockPrefix(JSONObject copy,int end) throws JSONException {
+        JSONArray nodes;
+        try { nodes=new JSONArray(copy.optString("timeline","[]")); }
+        catch (JSONException invalid) { return "[]"; }
+        JSONArray kept=new JSONArray();
+        for (int i=0;i<nodes.length();i++) {
+            JSONObject node=nodes.optJSONObject(i);
+            int from=node==null ? -1 : node.optInt("dateFrom",-1);
+            if (from<0 || from>=end) continue;
+            kept.put(new JSONObject(node,new String[]{"dateFrom","剧情日期","剧情时间"}));
+        }
+        return kept.toString();
+    }
+
     /** Input is a detached backup. Historical forks must not retain knowledge from later turns. */
     public static JSONObject fork(JSONObject copy, int end) throws JSONException {
         JSONArray log = copy.getJSONArray("messages");
@@ -22,7 +37,7 @@ public final class PlotBranch {
             }
             prefix.put(m);
         }
-        copy.put("messages", prefix).put("diaries", new JSONArray()).put("timeline", "[]")
+        copy.put("messages", prefix).put("diaries", new JSONArray()).put("timeline", clockPrefix(copy,end))
                 .put("memories", "[]").put("rounds", 0).put("anchor", 0).put("anchors", new JSONObject());
         JSONObject relation = RoleState.read(copy.optString("relation", "{}"));
         if (relation.optInt("after") > turns) copy.put("relation", "{}");
@@ -44,7 +59,7 @@ public final class PlotBranch {
         field.selectAll();
         builder.setTitle(full ? "复制当前存档" : "从这里创建分支")
                 .setMessage(full ? "复制当前进度、记忆和设定，原存档保留。"
-                        : "保留截至此处的聊天和当前人设、场景、世界观。为避免剧透，不复制日记、长期记忆和时间线。原存档保留。")
+                        : "保留截至此处的聊天和当前人设、场景、世界观。保留此前已生效的校时记录，不复制日记、长期记忆和其他时间线内容。原存档保留。")
                 .setView(field).setNegativeButton("取消", null).setPositiveButton("创建并切换", (d,w) -> {
                     String name = field.getText().toString().trim();
                     callback.create(name.isEmpty() ? proposed : name);

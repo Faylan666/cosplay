@@ -37,6 +37,54 @@ public final class EventDialogs {
         this.busy = busy;
     }
 
+    public interface ReadDiary { void open(int index); }
+    private ReadDiary readDiary;
+    private StoryCalendar calendar;
+    private String diaries;
+
+    public void calendar(List<String> present,Map<String,String> names,ReadDiary reader) {
+        readDiary=reader;
+        diaries=prefs.getString("diary_"+id,"[]");
+        open(present,names);
+    }
+
+    private void build(PagedChat source,JSONArray timeline,EventMemory prior) {
+        index=scan(source,source.size(),viewers,direct,timeline,prior);
+        if (readDiary!=null) calendar=new StoryCalendar(index,diaries,source,viewers,direct,timeline);
+        if (source.broken()) throw new IllegalStateException("记录不可用");
+    }
+
+    private void dates() {
+        if (calendar.days.isEmpty()) {
+            dialogs.create().setTitle("剧情日历 · "+title)
+                    .setMessage("此范围暂无标注剧情日期的日记或重要事件。请在消息开头写【2028年3月18日 21:30】，或在世界状态里设定时间。")
+                    .setPositiveButton("知道了",null).show();
+            return;
+        }
+        List<String> days=new ArrayList<>(calendar.days.keySet());
+        String[] labels=new String[days.size()];
+        for (int i=0;i<labels.length;i++) {
+            List<StoryCalendar.Item> items=calendar.days.get(days.get(i));
+            int n=0;
+            for (StoryCalendar.Item item:items) if (item.event==null) n++;
+            labels[i]=days.get(i)+"  ·  "+n+" 篇日记  ·  "+(items.size()-n)+" 件事";
+        }
+        dialogs.create().setTitle("剧情日历 · "+title).setItems(labels,(d,w) -> {
+            if (!current()) return;
+            String day=days.get(w);
+            List<StoryCalendar.Item> items=calendar.days.get(day);
+            String[] lines=new String[items.size()];
+            for (int i=0;i<lines.length;i++) lines[i]=items.get(i).label;
+            dialogs.create().setTitle(day).setItems(lines,(x,y) -> {
+                if (!current()) return;
+                StoryCalendar.Item item=items.get(y);
+                if (item.event!=null) detail(item.event);
+                else if (diaries.equals(prefs.getString("diary_"+id,"[]"))) readDiary.open(item.diary);
+                else toast("日记已变化，请重新打开");
+            }).setNegativeButton("返回",(x,y) -> list()).show();
+        }).setNegativeButton("关闭",null).show();
+    }
+
     public void open(List<String> present, Map<String,String> names) {
         if (busy.sending()) { toast("请等生成结束后再查看"); return; }
         if (present == null) { load(); return; }
@@ -66,13 +114,13 @@ public final class EventDialogs {
         version = rows.revision();
         JSONArray timeline = new StoryBook(prefs,id).dateTimeline();
         if (!rows.paged()) {
-            index = scan(rows, rows.size(), viewers, direct, timeline, null);
+            build(rows,timeline,null);
             list();
             return;
         }
         AlertDialog loading = dialogs.create().setMessage("正在本机整理剧情…").setNegativeButton("关闭",null).show();
         EventMemory prior = rows.events;
-        rows.prepare(copy -> index = scan(copy, copy.size(), viewers, direct, timeline, prior), () -> {
+        rows.prepare(copy -> build(copy,timeline,prior), () -> {
             if (!live() || !loading.isShowing()) return;
             loading.dismiss();
             if (current()) {
@@ -92,6 +140,7 @@ public final class EventDialogs {
     }
 
     private void list() {
+        if (calendar!=null) { dates(); return; }
         boolean on = prefs.getBoolean(key(id),false);
         List<String> labels = new ArrayList<>();
         labels.add("本存档自动召回 · " + (on ? "已开启" : "已关闭"));

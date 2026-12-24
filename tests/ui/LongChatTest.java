@@ -82,6 +82,7 @@ public class LongChatTest {
         }
         assertEquals(1, done[0]);
         assertEquals("第" + ((n + 999) / 1000 + 1) + "天", new StoryDay.Clock(log,null,"",null).at(n));
+        assertEquals("早晨",new StoryDay.Clock(log,null,"",null).moment(n).time);
         RoleState.evaluate(base, log, "林", false, false);
         assertNotNull(log.window.recap);
         assertNotNull(log.events);

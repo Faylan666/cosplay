@@ -71,12 +71,14 @@ final class WorldEditor {
                 if (i == 5) action(form, "标记事项已完成", this::finish);
             }
         }
-        String inferred = new StoryDay.Clock(log,members,"",book.timeline).at(log.size());
+        StoryDay.Moment clock = new StoryDay.Clock(log,members,"",book.timeline).moment(log.size());
+        String inferred = clock.day;
         JSONObject initial = book.current();
         if (!inferred.isEmpty() && !inferred.equals(StoryDay.normalize(initial.optString(FIELDS[0])))) {
             put(initial,FIELDS[0],inferred);
             initial.remove(FIELDS[1]);
         }
+        if (!clock.time.isEmpty()) put(initial,FIELDS[1],clock.time);
         fill(initial);
         AlertDialog editor = dialogs.create().setTitle("世界状态").setView(scroll)
                 .setPositiveButton("保存状态", null).setNeutralButton("预览", null)
@@ -92,7 +94,9 @@ final class WorldEditor {
             String date = state.optString(FIELDS[0]);
             if (!date.isEmpty() && StoryDay.normalize(date).isEmpty()) { fields[0].setError("请检查剧情日期"); return; }
             boolean changed = !date.equals(book.current().optString(FIELDS[0]))
-                    || !StoryDay.normalize(date).equals(inferred);
+                    || !StoryDay.normalize(date).equals(inferred)
+                    || !state.optString(FIELDS[1]).equals(initial.optString(FIELDS[1]))
+                    || !state.optString(FIELDS[1]).equals(book.current().optString(FIELDS[1]));
             if (!changed && describe(state).equals(describe(book.current()))) { toast("状态没有变化"); return; }
             if (changed)
                 put(state,"dateFrom",log.size());

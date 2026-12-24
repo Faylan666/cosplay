@@ -212,7 +212,8 @@ public final class StoryDialogs {
             if (timeline) {
                 for (int i = 0; i < fields.length; i++) put(value, FIELDS[i], fields[i].getText().toString().trim());
                 if (index>=0 && item.has("dateFrom")) put(value,"dateFrom",item.optInt("dateFrom"));
-                else if ((index<0 || index==rows.length()-1) && !value.optString(FIELDS[0]).equals(book.current().optString(FIELDS[0])))
+                else if ((index<0 || index==rows.length()-1) && (!value.optString(FIELDS[0]).equals(book.current().optString(FIELDS[0]))
+                        || !value.optString(FIELDS[1]).equals(book.current().optString(FIELDS[1]))))
                     put(value,"dateFrom",log.size());
                 if (describe(value).isEmpty()) { toast("请至少填写一项"); return; }
             } else {

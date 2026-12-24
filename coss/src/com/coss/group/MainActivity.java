@@ -40,6 +40,7 @@ import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.SceneAccess;
 import com.cos.common.StoryBook;
+import com.cos.common.StoryBar;
 import com.cos.common.EventMemory;
 import com.cos.common.EventDialogs;
 import com.cos.common.StoryDay;
@@ -797,6 +798,7 @@ public class MainActivity extends Activity {
     private void saveLog() { saveLog(false); }
 
     private void saveLog(boolean tail) {
+        refreshClock();
         try {
             if (chatStore != null) chatStore.save(archName(), log, tail);
             else prefs.edit().putString("log_" + archName(), new JSONArray(log).toString()).apply();
@@ -978,6 +980,8 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         refreshCastBar();
 
+        storyBar = new StoryBar(root, prefs, log, this::refreshClock, this::editClock, C_TEXT_SUB);
+
         View divider = new View(this);
         divider.setBackgroundColor(C_BORDER);
         root.addView(divider, new LinearLayout.LayoutParams(
@@ -1104,6 +1108,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshCastBar() {
+        refreshClock();
         if (castBar == null) return;
         glass.title(titleView,"coss",archTitle(activeArch));
         if (cast.isEmpty()) {
@@ -1165,6 +1170,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderLog() {
+        refreshClock();
         navigator.reset();
         appearance.select(archName());
         choiceRow = null;
@@ -1903,11 +1909,12 @@ public class MainActivity extends Activity {
         sys.put("role", "system");
         int end = visible.size();
         StoryBook book = new StoryBook(prefs,archName());
-        String day = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).at(until);
+        StoryDay.Moment moment = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).moment(until);
+        String day = moment.day;
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
                 + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), HIST_WINDOW,
                     prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(archName()), false))
-                + book.withDay(visible,generatingChoice,direct,day)
+                + book.withClock(visible,generatingChoice,direct,moment)
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
         final int sanLevel = sanitizeLevel();
@@ -2210,6 +2217,17 @@ public class MainActivity extends Activity {
     }
 
     /** 日记面板：看别人的回忆、手动让他写、切发言模式。 */
+    private StoryBar storyBar;
+    private void refreshClock() {
+        if (storyBar != null) storyBar.update(archName(), presentIds());
+    }
+
+    private void editClock() {
+        List<String> everyone = new ArrayList<>();
+        for (Role role : cast) everyone.add(role.uid);
+        new StoryDialogs(new StoryBook(prefs, archName()), this::newDialog, log, everyone).world();
+    }
+
     private void showDiaryMenu() {
         String id = archName();
         ChatApi.Request running = id.equals(diaryTarget) ? diaryRequest : null;
@@ -2227,7 +2245,7 @@ public class MainActivity extends Activity {
                 "\u53d1\u8a00\u6a21\u5f0f\uff1a" + (roundRobin ? "\u9010\u8f6e" : "\u53f0\u524d") + "\uff08\u70b9\u6b64\u5207\u6362\uff09",
                 "预览发送给模型的记忆",
                 stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
-                "记忆 2.0 · 事件与章节",
+                "记忆 2.0 · 事件与章节", "剧情日历", storyBar.option(),
                 "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0"
         };
         newDialog()
@@ -2250,12 +2268,15 @@ public class MainActivity extends Activity {
                     else if (which == 8) diaryCalendar();
                     else if (which == 9) chooseStyle();
                     else if (which == 10) stories.world();
-                    else if (which == 11) {
+                    else if (which == 11 || which == 12) {
                         java.util.Map<String,String> names = new java.util.LinkedHashMap<>();
                         for (Role role : cast) names.put(role.uid, role.name);
-                        new EventDialogs(this, prefs, id, this::newDialog, log, navigator, this::saveChanged,
-                                () -> sending || id.equals(diaryTarget) || !id.equals(archName())).open(presentIds(), names);
+                        EventDialogs events = new EventDialogs(this, prefs, id, this::newDialog, log,
+                                navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(archName()));
+                        if (which == 11) events.open(presentIds(), names);
+                        else events.calendar(presentIds(), names, i -> showDiaryDetail(id, i, readDiaries(id).get(i)));
                     }
+                    else if (which == 13) storyBar.toggle();
                     else confirmClearDiaries();
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))
