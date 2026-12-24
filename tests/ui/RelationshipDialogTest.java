@@ -84,6 +84,12 @@ public class RelationshipDialogTest {
         assertEquals(1,stored.getInt("speed"));
         if (group) {
             assertEquals(23,stored.getJSONObject("shared").getInt("tension"));
+            Method guard=app.getClass().getDeclaredMethod("wrongSpeaker",String.class,String.class);
+            guard.setAccessible(true);
+            assertEquals(true,guard.invoke(app,"林：还没定。","梅"));
+            assertEquals(true,guard.invoke(app,"梅：好。\n林：明天。","梅"));
+            assertEquals(false,guard.invoke(app,"林：还没定。","林"));
+            assertEquals(false,guard.invoke(app,"时间：明天。","林"));
             Method parse=app.getClass().getDeclaredMethod("parseStage",String.class);
             parse.setAccessible(true);
             String text=ChatPerspective.groupReply("【群聊】林：今晚七点。","");

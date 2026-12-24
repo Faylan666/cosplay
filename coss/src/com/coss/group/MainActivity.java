@@ -1691,6 +1691,11 @@ public class MainActivity extends Activity {
                 }
                 List<JSONObject> turn = new ArrayList<>();
                 if (who != null) {
+                    if (wrongSpeaker(answer, who)) {
+                        bubble("narrator", "", "⚠️ 回复署名与当前发言人不符，未保存，请重试。", false);
+                        offerRetry();
+                        return;
+                    }
                     String text = answer.trim();
                     StageHeader header = stageHeader(text);
                     if (header != null && who.equals(header.name)) text = text.substring(header.end).trim();
@@ -2029,6 +2034,8 @@ public class MainActivity extends Activity {
         if (!direct) sb.append("4. 如果用户点名找了其他人，你可以不接话，或只说一句插话。\n");
         sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1)));
 
+        if (direct) sb.append("\n历史里的其他人不是本轮发言者。当前只有你（").append(r.name)
+                .append("）在私聊，请直接回复，不加任何署名或频道标签。\n");
         JSONArray msgs = buildMessages(sb.toString());
         JSONObject body = new JSONObject();
         body.put("model", getModel());
@@ -2173,6 +2180,15 @@ public class MainActivity extends Activity {
             this.name = name;
             this.end = end;
         }
+    }
+
+    private boolean wrongSpeaker(String answer, String expected) {
+        for (String line : answer.split("\n")) {
+            StageHeader header = stageHeader(line.trim());
+            if (header == null || expected.equals(header.name)) continue;
+            for (Role member : cast) if (member.name.equals(header.name)) return true;
+        }
+        return false;
     }
 
     private StageHeader stageHeader(String text) {
