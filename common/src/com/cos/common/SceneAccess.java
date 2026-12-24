@@ -16,7 +16,7 @@ public final class SceneAccess {
 
     public static boolean visible(JSONObject line, Collection<String> viewers, String direct) {
         if (line.has("privateTo") && (direct.isEmpty() || !direct.equals(line.optString("privateTo")))) return false;
-        if (!line.has("audience")) return true;
+        if (!line.has("audience")) return !line.optBoolean("limitedAudience");
         JSONArray ids = line.optJSONArray("audience");
         if (ids == null || viewers.isEmpty()) return false;
         for (String viewer : viewers) {

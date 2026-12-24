@@ -13,6 +13,7 @@ import static com.cos.common.EventMemory.*;
 /** Local, source-linked event browser. Only the per-archive switch controls model access. */
 public final class EventDialogs {
     private final Activity owner;
+    private final ChatStore store;
     private final SharedPreferences prefs;
     private final String id;
     private final ChatControls.Dialogs dialogs;
@@ -21,13 +22,15 @@ public final class EventDialogs {
     private final ChatNavigator.Save save;
     private final ChatNavigator.Busy busy;
     private List<String> viewers;
+    private Map<String,String> memberNames;
     private String direct = "", title = "单聊";
     private EventMemory index;
     private int version;
 
-    public EventDialogs(Activity owner, SharedPreferences prefs, String id, ChatControls.Dialogs dialogs,
+    public EventDialogs(Activity owner, SharedPreferences prefs, ChatStore store, String id, ChatControls.Dialogs dialogs,
                         List<JSONObject> rows, ChatNavigator navigator, ChatNavigator.Save save, ChatNavigator.Busy busy) {
         this.owner = owner;
+        this.store = store;
         this.prefs = prefs;
         this.id = id;
         this.dialogs = dialogs;
@@ -88,6 +91,7 @@ public final class EventDialogs {
     public void open(List<String> present, Map<String,String> names) {
         if (busy.sending()) { toast("请等生成结束后再查看"); return; }
         if (present == null) { load(); return; }
+        memberNames = new LinkedHashMap<>(names);
         List<String> ids = new ArrayList<>(names.keySet());
         List<String> labels = new ArrayList<>();
         labels.add("群聊 · 当前在场成员共同可见");
@@ -112,7 +116,7 @@ public final class EventDialogs {
 
     private void load() {
         version = rows.revision();
-        JSONArray timeline = new StoryBook(prefs,id).dateTimeline();
+        JSONArray timeline = store.story(id).dateTimeline();
         if (!rows.paged()) {
             build(rows,timeline,null);
             list();
@@ -204,10 +208,38 @@ public final class EventDialogs {
         }).setNegativeButton("返回",(d,w) -> list()).show();
     }
 
+    private String audience(JSONObject source) {
+        if (memberNames == null) return "";
+        if (!source.has("audience") && !source.has("privateTo"))
+            return "旧版群聊原话，未记录在场名单";
+        List<String> names = new ArrayList<>();
+        for (Map.Entry<String,String> person : memberNames.entrySet()) {
+            String uid = person.getKey();
+            if (SceneAccess.visible(source,Collections.singleton(uid),uid)) names.add(person.getValue());
+        }
+        return (source.has("privateTo") ? "私聊对象" : "原话可见成员")
+                + " · " + (names.isEmpty() ? "无现有成员" : android.text.TextUtils.join("、",names));
+    }
+
+    private void keep(Event e) {
+        if (!current() || !index.active(e)) { toast("只能另存正在使用的事件"); return; }
+        JSONObject source = rows.get(e.at);
+        Collection<String> members = memberNames==null ? null : memberNames.keySet();
+        if (rows.broken() || !e.raw.equals(DiaryMemory.excerpt(StoryBook.player(source),220))) {
+            toast("无法核对原文"); return;
+        }
+        if (direct.isEmpty() && !MemoryRules.shared(source,members)) {
+            toast("这条消息并非全员可见，请从对应角色的私聊视角另存"); return;
+        }
+        StoryBook book = store.story(id);
+        new StoryDialogs(book,dialogs,rows,members).withNavigator(navigator).fromEvent(e,direct);
+    }
+
     private void detail(Event e) {
         if (!current()) return;
         Integer next = index.superseded.get(e.at);
         String text = e.label() + " · 第 " + (e.at+1) + " 条\n" + e.raw;
+        if (memberNames!=null) text += "\n\n"+audience(rows.get(e.at));
         if (next != null) text += "\n\n已被第 " + (next+1) + " 条更新";
         if (e.corrected) text += "\n\n校正记录：" + e.text;
         dialogs.create().setTitle(status(e)).setMessage(text)
@@ -217,8 +249,9 @@ public final class EventDialogs {
 
     private void manage(Event e) {
         dialogs.create().setTitle("仅修改记忆 2.0，不改聊天原文")
-                .setItems(new String[]{"校正内容", e.omitted ? "恢复召回" : "停用此条", "还原原话"}, (d,w) -> {
+                .setItems(new String[]{"校正内容", e.omitted ? "恢复召回" : "停用此条", "还原原话", "另存为独立长期记忆"}, (d,w) -> {
                     if (!current()) return;
+                    if (w == 3) { keep(e); return; }
                     if (w > 0) { update(e, w == 2 ? null : e.corrected ? e.text : null, w == 1 && !e.omitted); return; }
                     EditText input = new EditText(owner);
                     input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(220)});

@@ -112,7 +112,7 @@ public abstract class ReplyReview {
     }
 
     private void confirm(JSONObject message, Part part) {
-        String key = prefs.getString("key", "").trim();
+        String key = ApiVault.read(prefs, prefs.getString("base", defaultBase));
         if (key.isEmpty()) { notice("请先在设置填写 API Key"); return; }
         AlertDialog.Builder builder = dialogs.create();
         EditText direction = new EditText(builder.getContext());
@@ -122,10 +122,13 @@ public abstract class ReplyReview {
         builder.setTitle("局部重写")
                 .setMessage("仅调用一次模型，可能产生费用。会发送角色设定、表达偏好、世界观、场景、玩家名、近期可见对话、所选原文、前后各最多 500 字和改写要求。\n\n原文\n" + part.source())
                 .setView(direction).setNegativeButton("取消", null)
-                .setPositiveButton("请求预览", (d,w) -> start(message, part, key, direction.getText().toString())).show();
+                .setPositiveButton("请求预览", (d,w) -> start(message, part, direction.getText().toString())).show();
     }
 
-    private void start(JSONObject message, Part part, String key, String direction) {
+    private void start(JSONObject message, Part part, String direction) {
+        String base = prefs.getString("base", defaultBase);
+        String key = ApiVault.read(prefs, base);
+        if (key.isEmpty()) { notice("请先在设置填写 API Key"); return; }
         if (!editable(message, part.original)) { notice("消息状态已变化，请重新选择"); return; }
         Actor role = actor(message);
         JSONObject body;
@@ -133,7 +136,7 @@ public abstract class ReplyReview {
             body = ReplyQuality.request(prefs.getString("model", defaultModel), role, log, log.indexOf(message),
                     part, playerName(), world(), scene(), direction);
         } catch (JSONException invalid) { notice("无法核对原对话，已保留原文"); return; }
-        ChatApi.Request request = new ChatApi.Request(prefs.getString("base", defaultBase), key);
+        ChatApi.Request request = new ChatApi.Request(base, key);
         active = request;
         progress = dialogs.create().setMessage("正在生成预览…").setNegativeButton("停止", (d,w) -> cancel())
                 .setOnCancelListener(d -> cancel()).show();

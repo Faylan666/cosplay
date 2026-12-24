@@ -28,14 +28,32 @@ public final class ChatStore {
     private final Migration migration;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Database database;
+    private final MemoryIndex memory;
+
+    public StoryBook story(String id) { return new StoryBook(prefs, id, memory); }
+
     private String failed, retryFull;
     private long generation;
 
     // UI and pending backup jobs may outlive different Activity instances.
     private static Context owner;
     private static Database shared;
+    private static MemoryIndex knowledge;
+    private static boolean groupIndex;
+
+    private static synchronized MemoryIndex memoryFor(Context app, boolean group) {
+        if (knowledge == null || groupIndex != group) {
+            if (knowledge != null) knowledge.close();
+            knowledge = new MemoryIndex(app,group);
+            groupIndex = group;
+        }
+        return knowledge;
+    }
+
     private static synchronized Database databaseFor(Context app) {
         if (owner != app) {
+            if (knowledge != null) knowledge.close();
+            knowledge = null;
             owner = app;
             shared = new Database(app);
         }
@@ -59,6 +77,7 @@ public final class ChatStore {
         this.prefix = prefix;
         this.migration = migration;
         database = databaseFor(context.getApplicationContext());
+        memory = memoryFor(context.getApplicationContext(), "log_".equals(prefix));
     }
 
     public JSONArray read(String id) throws JSONException {
@@ -244,6 +263,7 @@ public final class ChatStore {
 
     /** The same editor also carries archive metadata, diary cursors and relation changes. */
     public void clear(String id, SharedPreferences.Editor edit) {
+        memory.forget(id);
         generation++;
         String previous = prefs.getString(prefix + id, "");
         if (!previous.startsWith(PREFIX)) edit.apply();

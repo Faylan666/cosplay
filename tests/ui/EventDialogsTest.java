@@ -41,6 +41,34 @@ public class EventDialogsTest {
         }
         return null;
     }
+    @Test public void savePrivateEventWithProvenance() throws Exception {
+        SharedPreferences prefs=RuntimeEnvironment.getApplication().getSharedPreferences("coss",0);
+        JSONObject line=ReplyChoices.line("user","","【2028年3月9日】我们约定在桥头见。");
+        SceneAccess.stamp(line,new JSONArray().put("a"),"a");
+        prefs.edit().clear().putString("key","offline").putString("archives","[{\"id\":\"x\",\"name\":\"群聊\"}]")
+                .putString("cast_x","[{\"uid\":\"a\",\"name\":\"素秋\"},{\"uid\":\"b\",\"name\":\"五月\"}]")
+                .putString("log_x",new JSONArray().put(line).toString()).commit();
+        Activity activity=Robolectric.buildActivity(com.coss.group.MainActivity.class).setup().get();
+        Method menu=activity.getClass().getDeclaredMethod("showDiaryMenu");
+        menu.setAccessible(true);
+        menu.invoke(activity);
+        choose(11); choose(1); choose(3);
+        String text=((TextView)dialog().findViewById(android.R.id.message)).getText().toString();
+        assertTrue(text.contains("私聊对象 · 素秋"));
+        assertFalse(text.contains("五月"));
+        click(AlertDialog.BUTTON_NEUTRAL);
+        choose(3);
+        click(AlertDialog.BUTTON_POSITIVE);
+        dialog();
+        JSONObject memory=new JSONArray(prefs.getString("memories_x","[]")).getJSONObject(0);
+        assertEquals("personal",memory.getString("visibility"));
+        assertEquals("a",memory.getString("ownerId"));
+        assertEquals("2028-03-09",memory.getString("storyDay"));
+        assertEquals(1,memory.getInt("sourceLine"));
+        assertFalse(memory.getString("sourceDigest").isEmpty());
+        assertEquals(new JSONArray().put(line).toString(),prefs.getString("log_x",""));
+    }
+
     @Test public void solo() throws Exception { exercise(false); }
     @Test public void group() throws Exception { exercise(true); }
 

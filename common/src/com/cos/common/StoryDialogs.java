@@ -17,10 +17,59 @@ public final class StoryDialogs {
         return this;
     }
 
+    private final Map<String,String> names;
+
+    private String scopeLabel(JSONObject item) {
+        if (members == null) return "";
+        String flag = MemoryIndex.scope(item, true);
+        if (MemoryIndex.PUBLIC.equals(flag)) return "全员共享 · ";
+        if (MemoryIndex.UNKNOWN.equals(flag)) return "待确认（暂停召回） · ";
+        String name = names.get(ChatApi.string(item, "ownerId"));
+        return (name == null ? "已移除成员" : name) + "私聊 · ";
+    }
+
+    private void personalSource() {
+        List<JSONObject> choices = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (int i=log.size()-1; i>=Math.max(0,log.size()-120); i--) {
+            JSONObject row = log.get(i);
+            String uid = ChatApi.string(row,"privateTo");
+            String raw = player(row);
+            if (!names.containsKey(uid) || raw.isEmpty() || raw.length()>195
+                    || MemoryRules.sensitive(raw) || !SceneAccess.visible(row,Collections.singleton(uid),uid)) continue;
+            JSONObject item = memory(1, "玩家原话：" + raw, false);
+            put(item, "sourceLine", i+1);
+            put(item, "visibility", MemoryIndex.PRIVATE);
+            put(item, "ownerId", uid);
+            choices.add(item);
+            labels.add(names.get(uid) + " · " + raw);
+        }
+        if (choices.isEmpty()) { toast("最近 120 条消息中没有可提取的私聊原话"); return; }
+        dialogs.create().setTitle("从私聊提取 · 仅原角色可用")
+                .setItems(labels.toArray(new String[0]), (d,i) -> edit(false,-1,choices.get(i)))
+                .setNegativeButton("返回", (d,w) -> open(false)).show();
+    }
+
+    void fromEvent(EventMemory.Event event, String direct) {
+        JSONObject item = memory("约定".equals(event.type) ? 2 : 1, event.text, false);
+        put(item,"sourceLine",event.at+1);
+        put(item,"sourceDigest",DiarySource.digest(log,event.at,event.at+1));
+        put(item,"storyDay",event.day);
+        put(item,"clue",event.type);
+        if (!direct.isEmpty()) {
+            put(item,"visibility",MemoryIndex.PRIVATE);
+            put(item,"ownerId",direct);
+        }
+        edit(false,-1,item);
+    }
+
     private boolean sourceMatches(JSONObject item, int at) {
         if (at < 0 || at >= log.size()) return false;
         JSONObject row = log.get(at);
-        if (!MemoryRules.shared(row, members) || player(row).isEmpty()) return false;
+        if (player(row).isEmpty()) return false;
+        String uid = ChatApi.string(item, "ownerId");
+        if (!MemoryRules.shared(row, members) && (uid.isEmpty()
+                || !SceneAccess.visible(row,Collections.singleton(uid),uid))) return false;
         String digest = ChatApi.string(item, "sourceDigest");
         if (!digest.isEmpty()) return digest.equals(DiarySource.digest(log, at, at+1));
         String quote = MemoryRules.unquote(ChatApi.string(item, "text"));
@@ -39,6 +88,7 @@ public final class StoryDialogs {
     public StoryDialogs(StoryBook book, ChatControls.Dialogs dialogs, List<JSONObject> log,
                         Collection<String> members) {
         this.members = members;
+        names = members == null ? Collections.emptyMap() : book.names();
         this.book = book;
         this.dialogs = dialogs;
         this.log = log;
@@ -62,13 +112,14 @@ public final class StoryDialogs {
         labels.add("预览与召回依据");
         List<JSONObject> pending = timeline ? Collections.emptyList() : book.candidates(log, members);
         if (!timeline) labels.add("自动提取 · " + pending.size() + " 条待确认");
+        if (!timeline && members != null) labels.add("从私聊提取 · 仅原角色可用");
         int actions = labels.size();
         long now = System.currentTimeMillis();
         for (int i = rows.length() - 1; i >= 0; i--) {
             JSONObject item = rows.optJSONObject(i);
             if (item == null) { labels.add("无效记录"); continue; }
             labels.add(timeline ? (i == rows.length() - 1 ? "最近保存 · " : "") + describe(item).trim().replace("\n", "  ")
-                    : (expired(item, now) ? "已过期 · " : "") + (item.optBoolean("locked") ? "锁定 · " : "") + item.optString("type") + " · " + item.optString("text"));
+                    : scopeLabel(item) + (expired(item, now) ? "已过期 · " : "") + (item.optBoolean("locked") ? "锁定 · " : "") + item.optString("type") + " · " + item.optString("text"));
         }
         dialogs.create().setTitle(timeline ? "剧情时间线" : "长期记忆库")
                 .setItems(labels.toArray(new String[0]), (d, i) -> {
@@ -80,6 +131,7 @@ public final class StoryDialogs {
                         return;
                     }
                     if (!timeline && i == 3) { review(pending); return; }
+                    if (!timeline && members != null && i == 4) { personalSource(); return; }
                     int index = i == 0 ? -1 : rows.length() + actions - 1 - i;
                     JSONObject item = index < 0 ? (timeline ? book.current() : new JSONObject()) : rows.optJSONObject(index);
                     if (item != null) edit(timeline, index, item);
@@ -164,6 +216,27 @@ public final class StoryDialogs {
             col.addView(duration);
             col.addView(lock);
         }
+        Spinner access = new Spinner(ctx);
+        List<String> owners = new ArrayList<>(names.keySet());
+        boolean scoped = !timeline && members != null;
+        if (scoped) {
+            String uid = ChatApi.string(item,"ownerId");
+            String flag = MemoryIndex.scope(item,true);
+            List<String> labels = new ArrayList<>(Arrays.asList("待确认 · 暂停召回", "全员共享 · 包括新成员"));
+            for (String id : owners) labels.add("仅私聊 · " + names.get(id));
+            if (MemoryIndex.PRIVATE.equals(flag) && !names.containsKey(uid)) {
+                owners.add(uid);
+                labels.add("原角色已移除 · 保留归属");
+            }
+            TextView title = new TextView(ctx);
+            title.setText("谁可以记得这件事？" + (item.optString("storyDay").isEmpty() ? "" : "\n来源剧情日 · "+item.optString("storyDay")));
+            col.addView(title);
+            access.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item, labels));
+            access.setSelection(MemoryIndex.PRIVATE.equals(flag) ? 2+owners.indexOf(uid)
+                    : MemoryIndex.PUBLIC.equals(flag) || index < 0 ? 1 : 0);
+            if (MemoryIndex.PRIVATE.equals(flag) && item.has("sourceLine")) access.setEnabled(false);
+            col.addView(access);
+        }
         EditText[] fields = new EditText[timeline ? FIELDS.length : 1];
         for (int i = 0; i < fields.length; i++) {
             TextView label = new TextView(ctx);
@@ -218,14 +291,34 @@ public final class StoryDialogs {
                 if (describe(value).isEmpty()) { toast("请至少填写一项"); return; }
             } else {
                 String text = fields[0].getText().toString().trim();
-                if (text.isEmpty() || book.contains(text, index)) { toast("内容为空或已经存在"); return; }
+                if (text.isEmpty() || (!scoped && book.contains(text, index))) { toast("内容为空或已经存在"); return; }
                 value = memory(type.getSelectedItemPosition(), text, lock.isChecked());
                 for (String key : new String[]{"sourceLine", "sourceDigest", "clue"}) if (item.has(key)) put(value, key, item.opt(key));
+                if (scoped) {
+                    int which = access.getSelectedItemPosition();
+                    put(value,"visibility",which == 0 ? MemoryIndex.UNKNOWN
+                            : which == 1 ? MemoryIndex.PUBLIC : MemoryIndex.PRIVATE);
+                    if (which >= 2) put(value,"ownerId",owners.get(which-2));
+                    for (int i=0; i<rows.length(); i++) {
+                        JSONObject old = rows.optJSONObject(i);
+                        if (i!=index && old!=null && sameScope(old,value) && text.equals(ChatApi.string(old,"text"))) {
+                            toast("该范围内已有相同记忆"); return;
+                        }
+                    }
+                }
+                if (item.has("storyDay")) put(value,"storyDay",item.optString("storyDay"));
+                if (index < 0 && !item.has("storyDay") && sourceMatches(item,at)) {
+                    String uid = ChatApi.string(value,"ownerId");
+                    Collection<String> viewers = uid.isEmpty() ? members : Collections.singleton(uid);
+                    put(value,"storyDay",new StoryDay.Clock(log,viewers,uid,book.timeline).row(at));
+                }
                 int choice = duration.getSelectedItemPosition();
                 int days = choice == 1 ? 1 : choice == 2 ? 7 : choice == 3 ? 30 : 0;
                 long until = choice == 0 ? expiry : days == 0 ? 0 : System.currentTimeMillis() + days * 86400000L;
                 if (until > 0) put(value, "expiresAt", until);
                 List<Integer> conflicts = book.conflicts(text, index);
+                if (scoped) for (int i=conflicts.size()-1; i>=0; i--)
+                    if (!sameScope(rows.optJSONObject(conflicts.get(i)),value)) conflicts.remove(i);
                 if (!conflicts.isEmpty() && !expired(value, System.currentTimeMillis())) {
                     confirmConflict(dialog, index, value, conflicts);
                     return;
@@ -249,6 +342,11 @@ public final class StoryDialogs {
                 .setNeutralButton("同时保留", (d, w) -> save(editor, false, index, value, Collections.emptyList()));
         if (!locked) check.setPositiveButton("替换上述旧记忆", (d, w) -> save(editor, false, index, value, conflicts));
         check.show();
+    }
+
+    private boolean sameScope(JSONObject a, JSONObject b) {
+        return MemoryIndex.scope(a,true).equals(MemoryIndex.scope(b,true))
+                && ChatApi.string(a,"ownerId").equals(ChatApi.string(b,"ownerId"));
     }
 
     private void save(AlertDialog editor, boolean timeline, int index, JSONObject value, List<Integer> remove) {

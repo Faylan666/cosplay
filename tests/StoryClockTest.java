@@ -18,6 +18,15 @@ public class StoryClockTest {
         return now;
     }
     public static void main(String[] args) throws Exception {
+        String ask="一周过去了，下午三点。现在几号了？";
+        StoryDay.Moment now=check("2028-03-09 15:00","【2028年2月28日 19:00】第一次见面",
+                "次日早晨，今天几号？","两天后，我提前到了。",ask);
+        JSONArray turn=new JSONArray().put(new JSONObject()).put(player("旧对话"))
+                .put(new JSONObject().put("role","user").put("content",ask));
+        JSONArray focused=StoryDay.focus(turn,now.day,ask);
+        equal(3,focused.length());
+        equal(true,focused.getJSONObject(2).getString("content").contains("2028-03-09"));
+        equal(ask,turn.getJSONObject(2).getString("content"));
         String start="【2028年2月28日 23:45】我们初遇在车站";
         check("2028-02-29 00:15",start,"半小时后，雨停了。");
         check("2028-03-01 00:45",start,"二十五小时后，我回来了。");

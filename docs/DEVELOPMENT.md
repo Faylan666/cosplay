@@ -68,7 +68,7 @@ bash build.sh coss
 | `slots` / `archives` | 存档列表 |
 | `cast_<id>` | coss 的群成员 |
 | `world_<id>` / `scene_<id>` / `me_name_<id>` / `me_persona_<id>` | 世界观、场景、玩家身份 |
-| `key` / `base` / `model` | API 配置 |
+| `apiCiphertext` / `apiEndpoint` / `base` / `model` | API 配置。旧 `key` 在迁移验证成功后移除 |
 
 **修改日记时**，先读取最新存储，修改后再整表写回。切换存档时如果直接写回内存中的旧快照，可能覆盖后台刚生成的日记。
 
@@ -117,3 +117,28 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - 两款应用先选取当前角色可见的记录，再由 ChatTuning 估计输入长度。候选窗口分别为 12、24、96 条，自定义模式按预算选 12～192 条。每条按 ASCII 四个字符约一个 Token、其他 UTF-16 单元约一个 Token 估算，另留消息开销。历史和设定仍有独立字符上限。
 - ChatOptions 只调整聊天。ChatFlow 在发送前展示请求体，ChatApi 在传输时单独添加鉴权头。继续生成时附上未完成的 assistant 文本和续写指令，重新生成复用原请求。速度和临时片段不写入存档。
 - ChatResponseTest 使用本地 HTTP 服务模拟提前断流、尾段重叠和重新生成。ChatOptionsTest 覆盖 Android 6 和 14 的预算、预览取消、默认值和长文本折叠。
+
+## cos 7.9 / coss 6.9
+
+### 覆盖安装检查
+
+线上 cos 7.7 使用 `com.cos.chat`、版本号 62，coss 6.7 使用 `com.coss.group`、版本号 60。新版分别为 64 和 62。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
+
+在持有原密钥的环境中设置 `KS_FILE`、`KS_ALIAS` 和 `KS_PASS`，将旧版 APK 存入独立目录。以下检查会先核对原始文件散列，再检查两版包名、版本号和签名证书。失败时请停止发布，保留用户现有安装。
+
+```bash
+gh release download cos-7.7-coss-6.7 --dir ../published-7.7 --pattern '*.apk'
+bash build.sh cos
+bash build.sh coss
+bash scripts/verify-upgrade.sh ../published-7.7
+```
+
+在测试设备安装旧包，创建包含私聊、日记和长历史的虚构存档。使用 `adb install -r` 分别安装新版，重新启动并核对存档归属、早期消息、密钥迁移和恢复副本。不要将签名文件、口令或真实存档提交到 Git。若将来改用新的发布密钥，需要保留旧密钥，先验证签名轮换支持情况，并继续为 Android 6 等旧设备提供兼容签名。
+
+### 数据格式与恢复
+
+- `ApiVault` 使用应用私有的 Android Keystore AES 密钥和 GCM。把完整服务地址作为附加认证数据。连接测试、聊天、日记和局部重写共用相同的地址约束。密钥库异常时拒绝以明文保存新凭据。
+- `EncryptedArchive` 以 `CSA`、版本字节 1、应用字节、存档数及随机 16 字节盐开头。密码按 UTF-8 转小写十六进制，使用 PBKDF2-HMAC-SHA1（1,300,000 次，兼容 API 23）派生 AES-128 密钥。每份存档独立 gzip，分块 AES-GCM 认证加密。每块最多 64 KiB，128 位标签，文件头作为附加认证数据。随机盐对应的新密钥只用于一次写入，块的 IV 为存档序号和单调递增计数器。空块认证边界。
+- `ArchiveSet` 预览时验证所有分块与存档格式。确认后重新读取文件并核对摘要，长聊天使用独立 SQLite 令牌暂存和逐页校验。最后在同一次偏好设置提交中加入所有新 ID。原档始终保留。临时导出文件只存密文。
+- `memory.db` 保存长期记忆的派生索引，按存档键、顺序、可见范围、角色 ID、来源消息和剧情日查询。首次召回时在事务中建表项并逐项核对。原 `memories_<id>` 仍用于备份和失败回退。群聊中没有明示范围的旧记录按待确认处理，锁定也不会绕过筛选。只在指定私聊中使用 `personal` 条目。原始事件仍由消息及校正重放，另存的记忆保留来源行号与摘要。
+- 新测试见 `ArchiveSetTest`、`MemoryScopeTest`、`EventDialogsTest`、`ApiVaultTest` 和 `StoryClockTest`。压力模式会在两种模拟系统分别验证十万条消息的加密备份、预览和导入。

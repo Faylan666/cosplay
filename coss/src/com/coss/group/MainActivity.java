@@ -28,6 +28,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import static com.cos.common.ContextFilter.*;
+import com.cos.common.ApiVault;
+import com.cos.common.SecureBackup;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.ChatStore;
 import com.cos.common.PagedChat;
@@ -257,6 +259,8 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 showSettings();
             });
+        } else if (b == null) {
+            encrypted().remind(this::showArchiveBackup);
         }
     }
 
@@ -820,10 +824,10 @@ public class MainActivity extends Activity {
         if (entries.isEmpty()) return entries;
         List<JSONObject> publicLog = shared ? SceneAccess.view(log, presentIds(), "", true) : null;
         StoryDay.Clock publicClock = shared ? new StoryDay.Clock(log,presentIds(),"",
-                new StoryBook(prefs,archId(archive)).dateTimeline()) : null;
+                chatStore.story(archId(archive)).dateTimeline()) : null;
         return DiaryMemory.select(entries, limit, diary -> {
-            if (!author.name.equals(diary.role)
-                    || (!diary.ownerId.isEmpty() && !author.uid.equals(diary.ownerId))) return false;
+            // An old name alone cannot establish ownership after deletion and re-use.
+            if (diary.ownerId.isEmpty() || !author.uid.equals(diary.ownerId)) return false;
             if (!shared) return true;
             try {
                 if (DiarySource.resolve(publicLog, diary.sources, author.name, true, author.uid).length()==0) return false;
@@ -845,7 +849,7 @@ public class MainActivity extends Activity {
                 .setItems(names, (dialog, which) -> {
                     List<Diary> selected = selectedDiaries(cast.get(which), activeArch, false);
                     List<JSONObject> shared = SceneAccess.recent(log, presentIds(), "", log.size(), promptWindow());
-                    StringBuilder preview = new StringBuilder(new StoryBook(prefs, archName()).datedContext(shared,false,log,log.size(),presentIds(),""));
+                    StringBuilder preview = new StringBuilder(chatStore.story(archName()).datedContext(shared,false,log,log.size(),presentIds(),""));
                     if (prefs.getBoolean(EventMemory.key(archName()), false))
                         preview.append("记忆 2.0 已开启。请在「日记 → 记忆 2.0」按群聊或私聊范围预览事件。\n");
                     if (prefs.getBoolean(StoryRecall.ENABLED, false)) {
@@ -1281,7 +1285,7 @@ public class MainActivity extends Activity {
     // ================= 配置 =================
 
     // API 配置是全局的：一份 Key 所有存档共用
-    private String getKey()   { return prefs.getString("key", ""); }
+    private String getKey()   { return ApiVault.read(prefs, getBase()); }
     private String getBase()  { return prefs.getString("base", DEF_BASE); }
     private String getModel() { return prefs.getString("model", DEF_MODEL); }
     // 世界观和场景都跟着存档走：world_<archId> / scene_<archId>
@@ -1577,7 +1581,7 @@ public class MainActivity extends Activity {
             final Role chosen = speaker;
             final int cursor = nextCursor;
             setSending(true);
-            ((PagedChat) log).prepareTurn(viewers, target, new StoryBook(prefs, aid).dateTimeline(),
+            ((PagedChat) log).prepareTurn(viewers, target, chatStore.story(aid).dateTimeline(),
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(aid), false), copy -> {
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
@@ -1765,7 +1769,7 @@ public class MainActivity extends Activity {
         int every = prefs.getInt("diaryEvery", 6);
         List<Role> due = new ArrayList<>();
         JSONArray timeline = prefs.getBoolean("diaryOnDayChange",false) && diaryRequest==null
-                ? new StoryBook(prefs,archName()).dateTimeline() : null;
+                ? chatStore.story(archName()).dateTimeline() : null;
         for (Role role : cast) {
             JSONObject source = log.get(ReplyChoices.player(log));
             if (role.muted || role.away || !SceneAccess.visible(source, java.util.Collections.singleton(role.uid), role.uid)) continue;
@@ -1786,7 +1790,7 @@ public class MainActivity extends Activity {
     }
 
     private List<DiaryBatch> diaryBatches(Role role, String aid, int total, int calls) throws Exception {
-        return DiaryBatch.plan(log, diaryAnchor(aid, role.name), total, diarySpan(), role.name, role.uid, calls, new StoryBook(prefs, aid).dateTimeline());
+        return DiaryBatch.plan(log, diaryAnchor(aid, role.name), total, diarySpan(), role.name, role.uid, calls, chatStore.story(aid).dateTimeline());
     }
 
     private void startDiary(List<Role> roles, int interval) {
@@ -1933,7 +1937,7 @@ public class MainActivity extends Activity {
         JSONObject sys = new JSONObject();
         sys.put("role", "system");
         int end = visible.size();
-        StoryBook book = new StoryBook(prefs,archName());
+        StoryBook book = chatStore.story(archName());
         StoryDay.Moment moment = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).moment(until);
         String day = moment.day;
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
@@ -2037,6 +2041,11 @@ public class MainActivity extends Activity {
         if (direct) sb.append("\n历史里的其他人不是本轮发言者。当前只有你（").append(r.name)
                 .append("）在私聊，请直接回复，不加任何署名或频道标签。\n");
         JSONArray msgs = buildMessages(sb.toString());
+        if (!direct && msgs.length()>1) {
+            JSONObject last = msgs.getJSONObject(msgs.length()-1);
+            if ("user".equals(last.optString("role")))
+                last.put("content",last.getString("content")+"\n【本轮发言人】由"+r.name+"回应，直接写正文。历史中其他成员说的“我”指他们自己。");
+        }
         if (direct && msgs.length()>1) {
             JSONObject last = msgs.getJSONObject(msgs.length()-1);
             if ("user".equals(last.optString("role")))
@@ -2267,7 +2276,7 @@ public class MainActivity extends Activity {
     private void editClock() {
         List<String> everyone = new ArrayList<>();
         for (Role role : cast) everyone.add(role.uid);
-        new StoryDialogs(new StoryBook(prefs, archName()), this::newDialog, log, everyone).world();
+        new StoryDialogs(chatStore.story(archName()), this::newDialog, log, everyone).world();
     }
 
     private void showDiaryMenu() {
@@ -2277,7 +2286,7 @@ public class MainActivity extends Activity {
 
         List<String> everyone = new ArrayList<>();
         for (Role role : cast) everyone.add(role.uid);
-        StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, archName()), this::newDialog, log, everyone).withNavigator(navigator);
+        StoryDialogs stories = new StoryDialogs(chatStore.story(archName()), this::newDialog, log, everyone).withNavigator(navigator);
         int total = readDiaries(archId(activeArch)).size();
         String[] ops = {
                 "\u67e5\u770b\u65e5\u8bb0\uff08\u5171 " + total + " \u7bc7\uff09",
@@ -2313,7 +2322,7 @@ public class MainActivity extends Activity {
                     else if (which == 11 || which == 12) {
                         java.util.Map<String,String> names = new java.util.LinkedHashMap<>();
                         for (Role role : cast) names.put(role.uid, role.name);
-                        EventDialogs events = new EventDialogs(this, prefs, id, this::newDialog, log,
+                        EventDialogs events = new EventDialogs(this, prefs, chatStore, id, this::newDialog, log,
                                 navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(archName()));
                         if (which == 11) events.open(presentIds(), names);
                         else events.calendar(presentIds(), names, i -> showDiaryDetail(id, i, readDiaries(id).get(i)));
@@ -2336,6 +2345,7 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         String who = TextUtils.isEmpty(d.role) ? "有人" : d.role;
         sb.append(who);
+        if (d.ownerId.isEmpty()) sb.append(" · 作者待确认");
         if (!d.storyDay.isEmpty()) sb.append(" · 剧情 ").append(d.storyDay);
         if (!TextUtils.isEmpty(d.date)) {
             sb.append(" · ").append(d.date);
@@ -2382,7 +2392,9 @@ public class MainActivity extends Activity {
 
     /** 单篇日记详情。删除按内容匹配定位，不用打开列表时的下标（删过一篇后下标会错位）。 */
     private void showDiaryDetail(String id, int index, Diary entry) {
-        String[] options = {"按最近顺序", "固定到记忆", "排除出记忆", "查看原始对话", "重新生成并预览", "合并同日同作者日记", "校正剧情日期"};
+        String[] actions = {"按最近顺序", "固定到记忆", "排除出记忆", "查看原始对话", "重新生成并预览", "合并同日同作者日记", "校正剧情日期"};
+        final String[] options = entry.ownerId.isEmpty() ? java.util.Arrays.copyOf(actions,8) : actions;
+        if (entry.ownerId.isEmpty()) options[7] = "核对并指定原作者";
         newDialog().setTitle(entry.role.isEmpty() ? "日记" : entry.role + "的日记")
                 .setMessage((entry.storyDay.isEmpty() ? "" : "剧情日期："+entry.storyDay+"\n")+DiaryText.detail(entry.date, entry.time, entry.fullMood(), entry.content))
                 .setPositiveButton("关闭", null)
@@ -2390,6 +2402,7 @@ public class MainActivity extends Activity {
                         .setTitle("日记操作")
                         .setItems(options, (choice, mode) -> {
                             if (mode < 3) updateDiary(id, index, entry, mode);
+                            else if (mode == 7) assignAuthor(id,index,entry);
                             else if (mode == 6) editStoryDay(id,index,entry);
                             else if (mode == 5) mergeDay(id, index, entry);
                             else diarySource(id, index, entry, mode == 4);
@@ -2430,6 +2443,31 @@ public class MainActivity extends Activity {
             } catch (org.json.JSONException ignored) { toast("无法保存文风"); }
             d.dismiss();
         }).show();
+    }
+
+    private void assignAuthor(String id, int index, Diary entry) {
+        if (!entry.ownerId.isEmpty() || !id.equals(archName()) || cast.isEmpty()) {
+            toast("当前无法匹配作者"); return;
+        }
+        List<Role> people = new ArrayList<>(cast);
+        String[] choices = new String[people.size()];
+        for (int i=0;i<choices.length;i++) choices[i] = people.get(i).name;
+        newDialog().setTitle("原作者是谁？").setItems(choices,(d,which) -> {
+            Role author = people.get(which);
+            newDialog().setTitle("将这篇日记交给"+author.name+"？")
+                    .setMessage("确认后，该角色可以在私聊中使用此日记。只有通过公开原文核验的日记才参与群聊。")
+                    .setNegativeButton("取消",null).setPositiveButton("确认作者",(x,w) -> {
+                        List<Diary> latest = readDiaries(id);
+                        if (index>=latest.size() || !sameDiary(entry,latest.get(index))
+                                || !id.equals(archName()) || !cast.contains(author)) {
+                            toast("存档已变化，请重新打开"); return;
+                        }
+                        latest.get(index).ownerId = author.uid;
+                        latest.get(index).role = author.name;
+                        writeDiaries(id,latest);
+                        toast("已确认日记作者");
+                    }).show();
+        }).setNegativeButton("取消",null).show();
     }
 
     private void editStoryDay(String id, int index, Diary entry) {
@@ -2793,7 +2831,7 @@ public class MainActivity extends Activity {
         List<Diary> all = readDiaries(aid);
         boolean changed = false;
         for (Diary d : all) {
-            if (oldName.equals(d.role) && (d.ownerId.isEmpty() || uid.equals(d.ownerId))) {
+            if (oldName.equals(d.role) && uid.equals(d.ownerId)) {
                 d.role = newName;
                 d.ownerId = uid;
                 changed = true;
@@ -2864,11 +2902,27 @@ public class MainActivity extends Activity {
         launchDocument(Intent.createChooser(intent, label), request, id);
     }
 
+    private SecureBackup encrypted() {
+        return new SecureBackup(this, this::newDialog, "coss", prefs, chatStore, this::loadArchives);
+    }
+
     private void showArchiveBackup() {
         newDialog()
                 .setTitle("备份 / 恢复存档")
-                .setItems(new String[]{"导出当前存档（JSON）", "从备份恢复为新存档", "导出压缩存档（JSON.GZ）", "本机自动备份与恢复"}, (dialog, which) -> {
-                    if (which == 3) {
+                .setItems(new String[]{"导出当前存档（JSON）", "从备份恢复为新存档", "导出压缩存档（JSON.GZ）", "本机自动备份与恢复",
+                        "加密备份全部存档", "恢复加密备份（创建副本）", "定期备份提醒"}, (dialog, which) -> {
+                    if (which == 6) {
+                        encrypted().schedule();
+                    } else if (which == 5) {
+                        pickDocument(SecureBackup.IMPORT,null,"选择加密备份");
+                    } else if (which == 4) {
+                        if (sending || diaryRequest != null) { toast("请等回复和日记写完再备份"); return; }
+                        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("application/octet-stream");
+                        intent.putExtra(Intent.EXTRA_TITLE, "coss-all.csb");
+                        launchDocument(intent,SecureBackup.EXPORT,null);
+                    } else if (which == 3) {
                         recovery.show(archName(), this::previewArchiveBackup);
                     } else if (which == 1) {
                         pickDocument(REQ_IMPORT_ARCHIVE, null, "选择 JSON 或 JSON.GZ 存档");
@@ -3034,6 +3088,10 @@ public class MainActivity extends Activity {
         pendingDocumentId = null;
         pendingDocumentRequest = 0;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == SecureBackup.EXPORT || request == SecureBackup.IMPORT) {
+            encrypted().begin(data.getData(),request == SecureBackup.EXPORT,archives);
+            return;
+        }
         if (request == REQ_IMPORT_ARCHIVE) {
             readArchiveBackup(data.getData());
             return;
@@ -3239,7 +3297,7 @@ public class MainActivity extends Activity {
         boolean missingOwner = false;
         for (Diary diary : entries) missingOwner |= diary.role.isEmpty();
         if (!missingOwner) {
-            newDialog().setTitle("导入 " + entries.size() + " 篇日记？")
+            newDialog().setTitle("导入 " + entries.size() + " 篇日记？").setMessage("按署名关联当前同名角色，日记可能用于该角色的私聊。请先核对作者。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("导入", (d, w) -> appendDiaries(id, entries, ""))
                     .show();
@@ -3262,8 +3320,12 @@ public class MainActivity extends Activity {
             return;
         }
         List<Diary> saved = readDiaries(id);
+        List<Role> recipients = readCast(id);
         for (Diary diary : entries) {
             if (diary.role.isEmpty()) diary.role = owner;
+            for (Role member : recipients) {
+                if (member.name.equals(diary.role)) { diary.ownerId = member.uid; break; }
+            }
             saved.add(diary);
         }
         writeDiaries(id, saved);
@@ -3443,6 +3505,7 @@ public class MainActivity extends Activity {
         box = GlassSettings.section(glass, page, "模型服务");
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
+        ApiVault.bind(prefs, baseEt, keyEt);
         final EditText modelEt = field(box, "模型", getModel(), false);
         ChatOptions tuning = new ChatOptions(box, prefs);
         android.widget.Button testButton = new android.widget.Button(this);
@@ -3563,8 +3626,14 @@ public class MainActivity extends Activity {
             }
             SharedPreferences.Editor options = prefs.edit();
             if (!tuning.save(options)) return;
+            String entered = keyEt.getText().toString().trim();
+            if (!ApiVault.save(options, base, entered)
+                    && !(base.equals(getBase()) && entered.equals(prefs.getString("key","")))) {
+                keyEt.setError("无法安全保存密钥，请解锁设备后重试");
+                keyEt.requestFocus();
+                return;
+            }
             design.save(options)
-                    .putString("key", keyEt.getText().toString().trim())
                     .putString("base", base)
                     .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))
                     .putInt("memoryCount", mem)
