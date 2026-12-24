@@ -8,6 +8,7 @@ public final class ChatPerspective {
             + "历史中「玩家：」后面的内容是玩家自己的话或动作。回复时，以当前发言角色为视角。"
             + "无论是台词还是括号内的动作，「我」都指这段正在发言的角色。"
             + "对玩家用「你」或玩家的名字；括号里写角色自己的动作时可以直接省略主语。\n"
+            + "玩家用第一人称说的习惯属于玩家，别说成角色自己的。按角色的性格和意愿作答，可以不同意或提出其他办法。"
             + "由玩家决定自己说什么、做什么。只有玩家明确做过的动作才可写成已发生。"
             + "历史里的人称如果混在一起，按发言者标签区分，不沿用错位的视角。\n";
 
@@ -30,7 +31,7 @@ public final class ChatPerspective {
         if (direct) {
             return "\n【本轮知情范围】按问题逐项核对。区分陈述、提问、猜测和假设。看每条记录开头的署名，"
                     + "正文中被提到的人不一定是消息来源。没有依据就省略转述人，尤其不能把消息归给当时离场的人。"
-                    + "不要复述记录标签。这是私聊。可见的历史消息都是你本人参与或收到的，包括其他成员离场时你在场的发言。"
+                    + "只输出本人的回复正文，不加渠道、姓名或玩家提问的引文。这是私聊。可见的历史消息都是你本人参与或收到的，包括其他成员离场时你在场的发言。"
                     + "玩家明确告诉你的内容你已知晓。若被问及，可直接回答，不要说出答案又否认自己知道。\n";
         }
         return "\n【群聊发言依据】\n"
@@ -49,6 +50,16 @@ public final class ChatPerspective {
         return "【剧情推进】不要替玩家说话、作决定或设定内心感受。计划、意向和准备都不代表完成。"
                 + "玩家最新明确的状态优先。未说明同处一地时只用对话，不写碰面或看见玩家，不补写玩家位置、经历或动作。禁止虚构共同往事、玩家习惯、人情债或以前的承诺。提及过去仅用聊天或记忆中明确出现的事实，不补写等候时长、地点、未回复消息或为此付出的代价。叙述过往时，先核对每个细节是否有原话支持。只知道失约时，可以表达失望或询问原因，不能假定谁到过现场、等过或等了多久。旁白和客串角色也遵守这些限制。\n"
                 + "【本轮节奏】" + rule + "\n";
+    }
+
+    /** Remove echoed transport labels before resolving names or recording the reply. */
+    public static String groupReply(String raw, String player) {
+        String text=raw.trim();
+        if (!player.isEmpty()) {
+            String echo="【"+PLAYER_PREFIX+player.trim()+"】";
+            if (text.startsWith(echo)) text=text.substring(echo.length()).trim();
+        }
+        return text.replaceAll("(?m)^[ \\t]*【(?:私聊|群聊|群聊·你在场)】[ \\t]*","").trim();
     }
 
     private ChatPerspective() {}

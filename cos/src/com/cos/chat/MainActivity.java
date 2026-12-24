@@ -1908,7 +1908,9 @@ public class MainActivity extends Activity {
     // ================= 人设 =================
 
     private JSONObject relation(int slot) {
-        return RoleState.read(prefs.getString("relation_" + slotId(slot), "{}"));
+        JSONObject person = slot(slot);
+        return RoleState.profile(RoleState.read(prefs.getString("relation_" + slotId(slot), "{}")),
+                person == null ? "" : person.optString("persona"));
     }
 
     private void showRelation() {

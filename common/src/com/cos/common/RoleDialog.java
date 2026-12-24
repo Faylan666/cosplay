@@ -18,6 +18,7 @@ public final class RoleDialog {
         box.addView(title);
         EditText text = new EditText(box.getContext());
         text.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
+        text.setContentDescription(label);
         text.setText(value);
         box.addView(text);
         return text;
@@ -55,7 +56,7 @@ public final class RoleDialog {
         box.setPadding(pad, pad / 2, pad, pad);
         scroll.addView(box);
         TextView help = new TextView(ctx);
-        help.setText("根据已回复的对话在本机估算，仅影响语气。"
+        help.setText("根据已回复的对话在本机估算。情绪可随剧情时间回落，失约等矛盾仍需处理。"
                 + (common == null ? "" : "这里包含本人私聊。群聊只使用共同可见的依据。手动改动的项目对两处生效。"));
         box.addView(help);
         Button history = new Button(ctx);
@@ -77,20 +78,25 @@ public final class RoleDialog {
         hide.setChecked(state.hideScores);
         box.addView(hide);
         TextView summary = new TextView(ctx);
-        summary.setText("信任 · " + RoleState.level(state.trust) + "    亲近 · " + RoleState.level(state.closeness)
+        summary.setText("好感 · " + RoleState.level(state.affection) + "    熟悉 · " + RoleState.level(state.familiarity)
+                + "\n矛盾 · " + RoleState.tensionLevel(state.tension)
+                + "\n信任 · " + RoleState.level(state.trust) + "    亲近 · " + RoleState.level(state.closeness)
                 + "\n安心 · " + RoleState.level(state.safety) + "    默契 · " + RoleState.level(state.rapport));
         box.addView(summary);
         LinearLayout scores = new LinearLayout(ctx);
         scores.setOrientation(LinearLayout.VERTICAL);
         box.addView(scores);
         TextView scale = new TextView(ctx);
-        scale.setText("0–100，50 表示沿用原本人设");
+        scale.setText("范围 0–100。矛盾从 0 开始，其余以 50 为人设基准。");
         scores.addView(scale);
+        EditText affection = field(scores, "好感程度", String.valueOf(state.affection), 3);
+        EditText familiarity = field(scores, "熟悉程度", String.valueOf(state.familiarity), 3);
+        EditText tension = field(scores, "矛盾程度", String.valueOf(state.tension), 3);
         EditText trust = field(scores, "信任程度", String.valueOf(state.trust), 3);
         EditText closeness = field(scores, "亲近程度", String.valueOf(state.closeness), 3);
         EditText safety = field(scores, "相处安全感", String.valueOf(state.safety), 3);
         EditText rapport = field(scores, "合作默契", String.valueOf(state.rapport), 3);
-        for (EditText item : new EditText[]{trust, closeness, safety, rapport})
+        for (EditText item : new EditText[]{affection, familiarity, tension, trust, closeness, safety, rapport})
             item.setInputType(InputType.TYPE_CLASS_NUMBER);
         Runnable visibility = () -> {
             scores.setVisibility(hide.isChecked() ? LinearLayout.GONE : LinearLayout.VISIBLE);
@@ -99,11 +105,11 @@ public final class RoleDialog {
         visibility.run();
         hide.setOnCheckedChangeListener((button, checked) -> visibility.run());
         TextView speedLabel = new TextView(ctx);
-        speedLabel.setText("反应速度 · 调整后从下一轮生效");
+        speedLabel.setText("反应速度 · 调整后从下一轮生效" + (state.autoSpeed ? "（当前为"+RoleState.SPEEDS[state.speed]+"）" : ""));
         box.addView(speedLabel);
         Spinner speed = new Spinner(ctx);
         speed.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item, RoleState.SPEEDS));
-        speed.setSelection(state.speed);
+        speed.setSelection(state.autoSpeed ? 3 : state.speed);
         box.addView(speed);
         EditText mood = field(box, "当前情绪", state.mood, 40);
         EditText conflict = field(box, "尚未解决的矛盾", state.conflict, 120);
@@ -127,13 +133,18 @@ public final class RoleDialog {
                         }).show()).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             int a = number(trust), b = number(closeness), c = number(safety), e = number(rapport);
-            if (a < 0 || b < 0 || c < 0 || e < 0) { hide.setChecked(false); return; }
+            int liking = number(affection), familiarityScore = number(familiarity), tensionScore = number(tension);
+            if (a < 0 || b < 0 || c < 0 || e < 0 || liking < 0 || familiarityScore < 0 || tensionScore < 0) { hide.setChecked(false); return; }
+            state.affection = liking;
+            state.familiarity = familiarityScore;
+            state.tension = tensionScore;
             state.trust = a;
             state.closeness = b;
             state.safety = c;
             state.rapport = e;
             state.hideScores = hide.isChecked();
-            state.speed = speed.getSelectedItemPosition();
+            state.autoSpeed = speed.getSelectedItemPosition()==3;
+            if (!state.autoSpeed) state.speed = speed.getSelectedItemPosition();
             state.mood = mood.getText().toString().trim();
             state.conflict = conflict.getText().toString().trim();
             state.impression = impression.getText().toString().trim();

@@ -144,6 +144,12 @@ public class WorldEditorTest {
                 : Robolectric.buildActivity(com.cos.chat.MainActivity.class).setup().get();
         StoryBar bar=(StoryBar)field(app,"storyBar");
         assertTrue(bar.getText().toString(),bar.getText().toString().contains("2028-02-29  ·  凌晨 01:40"));
+        if (group) ((PagedChat)field(app,"log")).add(ReplyChoices.line("user","","现在几点？"));
+        JSONObject request=group ? (JSONObject)call(app,"buildStageBody",new Class<?>[]{List.class},field(app,"cast"))
+                : (JSONObject)call(app,"buildChatBody",new Class<?>[]{int.class},0);
+        String system=request.getJSONArray("messages").getJSONObject(0).getString("content");
+        assertTrue(system.contains("【本轮时刻】凌晨 01:40"));
+        assertTrue(system.contains("旁白和台词共用这个时刻"));
         bar.performLongClick();
         assertEquals(View.GONE,bar.getVisibility());
         call(app,"showDiaryMenu",new Class<?>[]{});

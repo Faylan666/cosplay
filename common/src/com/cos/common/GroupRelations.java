@@ -15,7 +15,7 @@ public final class GroupRelations {
             shared = new JSONObject();
         JSONObject result = RoleState.read(shared.toString());
         try {
-            for (String key : new String[]{"after", "length", "avoid", "speed", "locked", "enabled"})
+            for (String key : new String[]{"after", "length", "avoid", "speed", "autoSpeed", "locked", "enabled"})
                 if (base.has(key)) result.put(key, base.get(key));
             return result;
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
@@ -68,6 +68,7 @@ public final class GroupRelations {
             for (String key : RoleState.FIELDS) {
                 if (before.optString(key).equals(edited.optString(key))) continue;
                 shared.put(key, edited.get(key));
+                if ("conflict".equals(key)) shared.put("apologized",false);
                 if ("mood".equals(key)) shared.put("cooling", 0);
             }
             return combine(edited, shared, all);

@@ -268,6 +268,7 @@ public class MainActivity extends Activity {
         boolean muted, away;
         String uid = java.util.UUID.randomUUID().toString();
         JSONObject relation = new JSONObject();
+        JSONObject profile() { return RoleState.profile(relation,persona); }
 
         JSONObject toJson() {
             try {
@@ -1566,7 +1567,7 @@ public class MainActivity extends Activity {
             List<JSONObject> bases = new ArrayList<>();
             List<String> names = new ArrayList<>(), ids = new ArrayList<>();
             for (Role role : speakers) {
-                bases.add(RoleState.read(role.relation.toString()));
+                bases.add(RoleState.read(role.profile().toString()));
                 names.add(role.name);
                 ids.add(role.uid);
             }
@@ -1652,7 +1653,7 @@ public class MainActivity extends Activity {
                          boolean streamPreview) {
         final TextView[] preview = {null};
         try {
-            String answer = request.execute(body, text -> ui.post(() -> {
+            String rawAnswer = request.execute(body, text -> ui.post(() -> {
                 if (!streamPreview || !isCurrent(generation, aid)) return;
                 removeTyping();
                 if (previewRow == null) {
@@ -1669,6 +1670,9 @@ public class MainActivity extends Activity {
                 setSending(false);
                 removeTyping();
                 removePreview();
+                int player = ReplyChoices.player(log);
+                String answer = ChatPerspective.groupReply(rawAnswer,
+                        player < 0 ? "" : ChatApi.string(log.get(player),"content"));
                 if (answer.isEmpty()) {
                     bubble("narrator", "", "⚠️ 模型没有返回内容", false);
                     offerRetry();
@@ -1995,7 +1999,7 @@ public class MainActivity extends Activity {
         if (!TextUtils.isEmpty(scene)) sb.append("【场景】").append(scene).append("\n\n");
         sb.append("【你扮演的角色：").append(r.name).append("】\n");
         sb.append(settings[3]).append("\n\n");
-        sb.append(GroupRelations.promptState(r.relation, interaction, r.name, r.uid,
+        sb.append(GroupRelations.promptState(r.profile(), interaction, r.name, r.uid,
                 chatViewers(), privateTarget(), generatingChoice).prompt(r.name));
         String mem = buildMemoryBlock(r, archive);
         if (!TextUtils.isEmpty(mem)) sb.append(mem);
@@ -2031,7 +2035,7 @@ public class MainActivity extends Activity {
         int field = 3;
         for (Role r : turnCast) {
             sb.append("\n【").append(r.name).append("】\n").append(settings[field++]).append("\n");
-            sb.append(GroupRelations.promptState(r.relation, interaction, r.name, r.uid,
+            sb.append(GroupRelations.promptState(r.profile(), interaction, r.name, r.uid,
                     eligible, "", generatingChoice).prompt(r.name));
             // A shared stage request never includes individual diary text.
         }
@@ -2595,7 +2599,7 @@ public class MainActivity extends Activity {
 
     private void showRelation(Role role) {
         if (sending) { toast("请等回复结束再调整"); return; }
-        RoleDialog.showGroup(this::newDialog, role.name, role.uid, role.relation, log, memberIds(), value -> {
+        RoleDialog.showGroup(this::newDialog, role.name, role.uid, role.profile(), log, memberIds(), value -> {
             if (!cast.contains(role)) return;
             role.relation = value;
             saveCast();
@@ -2730,7 +2734,7 @@ public class MainActivity extends Activity {
                     cancelChat();
                     cancelDiary(archName());
                     if (!nm.isEmpty() && !oldName.equals(nm)) {
-                        r.relation = GroupRelations.carry(r.relation, log, oldName, r.uid, memberIds(), false);
+                        r.relation = GroupRelations.carry(r.profile(), log, oldName, r.uid, memberIds(), false);
                     }
                     r.name = nm.isEmpty() ? oldName : nm;
                     r.persona = pEt.getText().toString().trim();
@@ -3556,7 +3560,7 @@ public class MainActivity extends Activity {
                         for (Role role : cast) {
                             Role copy = Role.from(role.toJson());
                             copy.sinceDiary = 0;
-                            copy.relation = GroupRelations.carry(role.relation, log, role.name, role.uid, memberIds(), true);
+                            copy.relation = GroupRelations.carry(role.profile(), log, role.name, role.uid, memberIds(), true);
                             members.put(copy.toJson());
                         }
                         edit.putString("cast_" + aid, members.toString());

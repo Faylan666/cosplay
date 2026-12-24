@@ -13,19 +13,26 @@ import java.util.regex.Pattern;
 /** Replay only the visible turns since the last manual correction. No model calls. */
 public final class RoleState {
     public static final String[] LENGTHS = {"随人设", "精简（一两句）", "展开（两到四句）"};
-    public static final String[] SPEEDS = {"自然", "慢热", "敏锐"};
+    public static final String[] SPEEDS = {"自然", "慢热", "敏锐", "随人设"};
+    private static final Pattern SLOW = Pattern.compile("慢热|不轻易信任|戒心很重|谨慎内敛|很难敞开心扉");
+    private static final Pattern FAST = Pattern.compile("情绪敏感|容易动情|热情直爽|自来熟|喜怒形于色");
+    private static final Pattern HABIT = Pattern.compile("我(?:习惯|偏爱|最喜欢|喜欢喝|喜欢吃|不吃|不喝|对.{1,8}过敏|(?:平时|通常|每天|一般|向来|从来).{0,6}(?:吃|喝|用|喜欢|睡|起床|跑步|上班|散步|看书))");
+    private static final Pattern REPAIR = Pattern.compile("我(?:已经|这次|今天)?(?:按(?:照)?约定(?:提前|准时)?(?:到了|来了|做到了|做完了|还了)|遵守了约定|兑现了(?:承诺|约定)|如约到了|准时到了|没有再迟到|把.{1,12}还给你了)");
+    private static final Pattern ACK = Pattern.compile("提前到|准时|没迟到|没失约|说到做到|我看到了|我收到了|我看见了|做到了|守约|如约|还给我了");
+    private static final Pattern DENY_REPAIR = Pattern.compile("不算|并没|没(?:有)?(?:做到|准时|守约|提前)|又迟到|没说好|没约|不信你|才怪");
+    private static final Pattern FLASHBACK = Pattern.compile("^[\\s【（(]*(?:倒叙|回忆|闪回|梦境|假设|我想起|还记得|梦见)");
     private static final Pattern PRESSURE = Pattern.compile("你必须听我的|我不准你走|你没有选择|我不管你愿不愿意");
     private static final Pattern SPACE = Pattern.compile("我尊重你的选择|我不会勉强你|你可以拒绝|等你准备好了再说");
     private static final Pattern PLAN = Pattern.compile("我们一起|咱们一起|我们分工|咱们分工|我来负责");
     private static final Pattern AGREE = Pattern.compile("那就这么定了|我同意|我来配合|我们一起吧|按你说的办|好[，, ]*一起");
     private static final Pattern DISAGREE = Pattern.compile("我不同意|我反对|别替我做决定|我不赞成");
-    private static final Pattern HURT = Pattern.compile("我骗了你|我故意骗你|我撒谎了|我又失约|我失约了|我背叛了你|我讨厌你|我不信任你|我不相信你|别再来找我");
+    private static final Pattern HURT = Pattern.compile("我骗了你|我故意骗你|我撒谎了|我又失约|我失约了|我爽约了|我又迟到了|我违背了承诺|我背叛了你|我讨厌你|我不信任你|我不相信你|别再来找我");
     private static final Pattern SORRY = Pattern.compile("我错了|对不起|我道歉|我很抱歉|是我的错");
     private static final Pattern PEACE = Pattern.compile("我们和好吧|咱们和好吧|我原谅你了|我们和好了");
     private static final Pattern CARE = Pattern.compile("我相信你|我信任你|我支持你|我会陪着你|我喜欢你|我很在乎你|我很感激你");
     private static final Pattern THANKS = Pattern.compile("谢谢你|多亏了你|辛苦你了");
     private static final Pattern WORRY = Pattern.compile("我很难过|我好累|我很害怕|我生病了|我不舒服|我受伤了");
-    private static final Pattern REFUSE = Pattern.compile("还没原谅|不能原谅|不想和好|没法原谅|不会原谅|还在生气|还没准备好原谅|(?:不能|没法|无法|不太敢|不敢|不会)(?:再|马上|立刻)?(?:相信|信任|信)你|不代表.{0,5}(?:原谅|和好|信任)|还没和好");
+    private static final Pattern REFUSE = Pattern.compile("不能当作没发生|信任.{0,6}(?:慢慢|没恢复)|没法当作没发生|不能说原谅|还没原谅|不能原谅|不想和好|没法原谅|不会原谅|还在生气|还没准备好原谅|(?:不能|没法|无法|不太敢|不敢|不会)(?:再|马上|立刻)?(?:相信|信任|信)你|不代表.{0,5}(?:原谅|和好|信任)|还没和好");
     private static final Pattern ACCEPT = Pattern.compile("我原谅你了|我接受你的道歉|我们和好了|好[，, ]*我们和好吧");
     private static final Pattern SENTENCE = Pattern.compile("[^。！？!?；;\\n]+[。！？!?；;\\n]?");
     private static final Pattern UNCERTAIN = Pattern.compile(
@@ -41,6 +48,11 @@ public final class RoleState {
     }
 
     public int trust, closeness, safety, rapport, speed;
+    public int affection, familiarity, tension;
+    public boolean autoSpeed;
+    private boolean apologized;
+    private int lastHabit=-10, lastRepair=-10;
+    private String pending="";
     public boolean hideScores;
     private int cooling;
     private final Deque<String> events = new ArrayDeque<>();
@@ -63,13 +75,27 @@ public final class RoleState {
 
     public static RoleState readDefault() { return new RoleState(new JSONObject()); }
 
+    /** Keep the old explicit reaction setting. Read only a bounded persona prefix. */
+    public static JSONObject profile(JSONObject base, String persona) {
+        if (base.has("speed") && !base.optBoolean("autoSpeed")) return base;
+        String text=persona.substring(0,Math.min(persona.length(),2000));
+        int reaction=SLOW.matcher(text).find()?1:FAST.matcher(text).find()?2:0;
+        try {
+            return read(base.toString()).put("autoSpeed",true).put("speed",reaction);
+        } catch (org.json.JSONException e) { throw new IllegalStateException(e); }
+    }
+
     private RoleState(JSONObject base) {
         trust = bounded(base.optInt("trust", 50));
         closeness = bounded(base.optInt("closeness", 50));
         safety = bounded(base.optInt("safety", 50));
         rapport = bounded(base.optInt("rapport", 50));
+        affection=bounded(base.optInt("affection",50));
+        familiarity=bounded(base.optInt("familiarity",50));
+        tension=bounded(base.optInt("tension",base.optString("conflict").isEmpty()?0:25));
+        autoSpeed=base.optBoolean("autoSpeed",!base.has("speed"));
         speed = base.optInt("speed");
-        if (speed < 0 || speed >= SPEEDS.length) speed = 0;
+        if (speed < 0 || speed >= 3) speed = 0;
         hideScores = base.optBoolean("hideScores");
         cooling = Math.min(5, Math.max(0, base.optInt("cooling")));
         JSONArray history = base.optJSONArray("events");
@@ -77,6 +103,7 @@ public final class RoleState {
             String event = history.optString(i);
             if (!event.isEmpty()) events.addLast(DiaryMemory.excerpt(event, 160));
         }
+        apologized=base.optBoolean("apologized");
         mood = base.optString("mood", "");
         conflict = base.optString("conflict", "");
         impression = base.optString("impression", "");
@@ -115,8 +142,9 @@ public final class RoleState {
         try {
             return o.put("trust", bounded(trust)).put("closeness", bounded(closeness))
                     .put("safety", bounded(safety)).put("rapport", bounded(rapport))
-                    .put("speed", speed).put("hideScores", hideScores).put("cooling", cooling)
-                    .put("events", new JSONArray(events))
+                    .put("affection",affection).put("familiarity",familiarity).put("tension",tension)
+                    .put("autoSpeed",autoSpeed).put("speed", speed).put("hideScores", hideScores).put("cooling", cooling)
+                    .put("events", new JSONArray(events)).put("apologized",apologized)
                     .put("mood", mood).put("conflict", conflict).put("impression", impression)
                     .put("locked", locked).put("enabled", enabled).put("after", turns)
                     .put("avoid", avoid).put("length", length);
@@ -124,7 +152,7 @@ public final class RoleState {
     }
 
     // Changing only the writing style must not freeze the current candidate into the relationship.
-    static final String[] FIELDS = {"trust", "closeness", "safety", "rapport", "mood", "conflict", "impression", "locked", "enabled", "speed"};
+    static final String[] FIELDS = {"trust", "closeness", "safety", "rapport", "mood", "conflict", "impression", "locked", "enabled", "speed", "autoSpeed", "affection", "familiarity", "tension"};
 
     static boolean adjusted(JSONObject now, JSONObject before) {
         for (String key : FIELDS)
@@ -135,6 +163,10 @@ public final class RoleState {
     public JSONObject changes(JSONObject base, JSONObject before) {
         if (adjusted(snapshot(), before)) {
             if (!mood.equals(before.optString("mood"))) cooling = 0;
+            if (!conflict.equals(before.optString("conflict"))) {
+                apologized=false;
+                if (conflict.isEmpty() && tension==before.optInt("tension")) tension=0;
+            }
             record("手动调整关系或反应设置");
             return snapshot();
         }
@@ -145,6 +177,8 @@ public final class RoleState {
 
     private static String speech(String raw) {
         String text = raw.substring(0, Math.min(raw.length(), 800));
+        if (FLASHBACK.matcher(text).find()) return "";
+        text=text.replaceFirst("^(对不起|我很抱歉|是我的错|我错了)[，,]","$1。");
         if (text.contains("“") || text.contains("「") || text.contains("（") || text.contains("(")
                 || text.contains("【") || text.contains("\"")) text = QUOTE.matcher(text).replaceAll(" ");
         if (text.indexOf('，') >= 0 || text.indexOf(',') >= 0)
@@ -176,13 +210,13 @@ public final class RoleState {
     }
 
     // Cool only on completed, addressed turns. Time offline and other members' chats do not count.
-    private void settle() {
+    private void settle(int extra) {
         if (cooling == 0) return;
-        cooling--;
+        cooling = Math.max(0,cooling-1-extra);
         if (cooling == 1 && !mood.isEmpty()) mood += "（渐缓）";
         if (cooling > 0) return;
         mood = conflict.isEmpty() ? "平静" : "谨慎";
-        reason = "连续交谈后情绪回落";
+        reason = extra>0 ? "剧情推进后情绪回落" : "连续交谈后情绪回落";
         record(reason + " · " + mood);
     }
 
@@ -190,43 +224,73 @@ public final class RoleState {
         return from == to ? "" : "  " + label + (to > from ? "↑" : "↓");
     }
 
+    private void dispute(String issue) {
+        if (conflict.contains(issue)) return;
+        conflict=DiaryMemory.excerpt(conflict.isEmpty()?issue:conflict+"；"+issue,120);
+        apologized=false;
+    }
+
     private void apply(String user, String reply) {
+        if (FLASHBACK.matcher(user).region(0,Math.min(800,user.length())).lookingAt()) return;
         interactions++;
-        if (!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤必准选管尊勉拒等起工负责")
+        int extra=cooling==0?0:StoryDay.coolingSteps(user);
+        if (!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤必准选管尊勉拒等起工负责平习通每般向从偏最喝吃过守兑按到还爽违")
                 && !possibleCue(reply, "谅和气信歉开心兴望同反决定赞配起办")) {
-            settle();
+            settle(extra);
             return;
         }
         String text = speech(user);
         String answer = speech(reply);
         int oldTrust = trust, oldCloseness = closeness, oldSafety = safety, oldRapport = rapport;
+        int oldAffection=affection, oldFamiliarity=familiarity, oldTension=tension;
         String previous = reason;
         reason = "";
         Matcher hurt = HURT.matcher(text);
         if (hurt.find()) {
             // Repeating the same admission during one dispute is not a new incident.
             if (conflict.isEmpty() || !hurt.group().equals(lastHurtCue) || interactions - lastHurt > 3) {
+                affection -= step(5);
+                tension += step(30);
                 trust -= step(8);
                 closeness -= step(4);
                 safety -= step(4);
             }
             lastHurtCue = hurt.group();
             lastHurt = interactions;
-            if (conflict.isEmpty()) conflict = "信任或相处方式出现分歧，尚未解决";
+            String cue=hurt.group();
+            String issue=cue.contains("约") || cue.contains("迟到") || cue.contains("承诺") ? "玩家未能守约"
+                    : cue.contains("背叛") ? "玩家承认背叛" : cue.contains("骗") || cue.contains("谎") ? "玩家承认说谎" : "玩家明确表达疏远";
+            dispute(issue);
             mood = "受伤、谨慎";
             reason = "玩家表达疏远或承认失信";
         } else if (PRESSURE.matcher(text).find()) {
-            if (interactions - lastPressure > 3) safety -= step(6);
+            if (interactions - lastPressure > 3) {
+                safety -= step(6);
+                tension += step(20);
+                affection -= step(3);
+            }
             lastPressure = interactions;
-            if (conflict.isEmpty()) conflict = "个人选择没有得到尊重";
+            dispute("个人选择没有得到尊重");
             mood = "戒备";
             reason = "玩家施加压力";
+        } else if (REPAIR.matcher(text).find() && ACK.matcher(answer).find()
+                && !DENY_REPAIR.matcher(answer).find() && !REFUSE.matcher(answer).find()) {
+            if (interactions-lastRepair>3) {
+                trust += step(2);
+                tension = Math.max(conflict.isEmpty()?0:1,tension-step(8));
+                reason = "履行约定得到回应";
+                mood = conflict.isEmpty()?"安心":"有所放松，仍需观察";
+            }
+            lastRepair=interactions;
         } else if (SPACE.matcher(text).find()) {
             if (interactions - lastSpace > 3) safety += step(3);
             lastSpace = interactions;
             mood = conflict.isEmpty() ? "安心" : "放松了一些，仍有顾虑";
             reason = "玩家明确尊重选择";
         } else if (!conflict.isEmpty() && (SORRY.matcher(text).find() || PEACE.matcher(text).find())) {
+            // Words can ease tension once, but never earn trust on their own.
+            if (tension>10 && !apologized) tension=Math.max(10,tension-step(6));
+            apologized=true;
             mood = "有所缓和，仍有顾虑";
             reason = "玩家表达歉意或和解意愿";
         } else if (WORRY.matcher(text).find()) {
@@ -236,6 +300,7 @@ public final class RoleState {
             // Politeness can warm a conversation without establishing trust or settling disputes.
             if (conflict.isEmpty() && interactions - lastCare > 3) {
                 if (CARE.matcher(text).find()) {
+                    affection += step(3);
                     trust += step(2);
                     closeness += step(2);
                 } else if (closeness < 55) {
@@ -247,22 +312,39 @@ public final class RoleState {
             if (impression.isEmpty()) impression = "表达过感谢、支持或好感";
             reason = "玩家表达感谢、支持或好感";
         }
+        boolean habitOnly=false;
+        if (HABIT.matcher(text).find()) {
+            if (interactions-lastHabit>3 && familiarity<85) {
+                familiarity=Math.min(85,familiarity+step(3));
+                habitOnly=reason.isEmpty();
+                reason+=(reason.isEmpty()?"":"，")+"玩家分享生活习惯";
+            }
+            lastHabit=interactions;
+        }
         if (PLAN.matcher(text).find()) {
             boolean opposed = DISAGREE.matcher(answer).find();
             if (opposed || AGREE.matcher(answer).find()) {
                 if (interactions - lastPlan > 3) rapport += (opposed ? -1 : 1) * step(2);
                 lastPlan = interactions;
+                habitOnly=false;
                 if (reason.isEmpty()) mood = opposed ? "有分歧" : "合拍";
                 reason += (reason.isEmpty() ? "" : "，") + (opposed ? "角色反对提议" : "双方约定合作");
             }
         }
         String cause = reason;
-        if (REFUSE.matcher(answer).find()) {
-            if (conflict.isEmpty()) conflict = "角色明确表示尚未释怀";
+        boolean reserved = answer.contains("还需要时间")
+                && (SORRY.matcher(text).find() || ACCEPT.matcher(answer).find());
+        if (REFUSE.matcher(answer).find() || reserved) {
+            if (conflict.isEmpty()) {
+                dispute("角色明确表示尚未释怀");
+                tension=Math.max(tension,step(15));
+            }
             mood = "仍有芥蒂";
             reason = "角色尚未接受和解";
         } else if (!conflict.isEmpty() && ACCEPT.matcher(answer).find()) {
             conflict = "";
+            tension=0;
+            apologized=false;
             mood = "释然";
             trust += step(3);
             reason = "角色明确接受和解";
@@ -275,17 +357,27 @@ public final class RoleState {
         }
         if (reason.isEmpty()) {
             reason = previous;
-            settle();
+            settle(extra);
             return;
         }
         if (!cause.isEmpty() && !cause.equals(reason)) reason = cause + "，" + reason;
+        affection=bounded(affection);
+        tension=bounded(tension);
         trust = bounded(trust);
         closeness = bounded(closeness);
         safety = bounded(safety);
         rapport = bounded(rapport);
+        if (habitOnly && reason.equals(cause)) {
+            reason=previous;
+            record(cause+delta("熟悉",oldFamiliarity,familiarity));
+            settle(extra);
+            return;
+        }
         cooling = speed == 1 ? 5 : speed == 2 ? 2 : 3;
         record(reason + delta("信任", oldTrust, trust) + delta("亲近", oldCloseness, closeness)
-                + delta("安心", oldSafety, safety) + delta("默契", oldRapport, rapport) + " · " + mood);
+                + delta("安心", oldSafety, safety) + delta("默契", oldRapport, rapport)
+                + delta("好感",oldAffection,affection) + delta("熟悉",oldFamiliarity,familiarity)
+                + delta("矛盾",oldTension,tension) + (mood.isEmpty()?"":" · "+mood));
     }
 
     public static int turnCount(List<JSONObject> log) {
@@ -318,6 +410,8 @@ public final class RoleState {
         value.lastPlan = lastPlan;
         value.lastSpace = lastSpace;
         value.lastPressure = lastPressure;
+        value.lastHabit=lastHabit;
+        value.lastRepair=lastRepair;
         value.lastCare = lastCare;
         value.lastHurt = lastHurt;
         value.lastHurtCue = lastHurtCue;
@@ -349,7 +443,10 @@ public final class RoleState {
             from = cursor;
         }
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
-        return replay(state, after, log, from, end, name, group, uid);
+        replay(state, after, log, from, end, name, group, uid);
+        if (end>0 && state.enabled && !state.locked && isUser(log.get(end-1)))
+            state.pending=ChatApi.string(log.get(end-1),"content");
+        return state;
     }
 
     private static RoleState replay(RoleState state, int after, List<JSONObject> log, int from, int end,
@@ -416,17 +513,37 @@ public final class RoleState {
         return score < 60 ? "略有提升" : score < 75 ? "较高" : "高";
     }
 
+    static String tensionLevel(int value) {
+        return value==0?"无":value<15?"轻微":value<40?"有芥蒂":value<70?"明显":"强烈";
+    }
+
+    // Project the current heading for the model without committing a failed or alternate turn.
+    private String currentMood() {
+        if (cooling==0 || pending.isEmpty()) return mood;
+        int elapsed=StoryDay.coolingSteps(pending);
+        if (elapsed>=cooling) return conflict.isEmpty()?"平静":"谨慎";
+        if (elapsed>0 && !mood.contains("渐缓")) return mood+"（渐缓）";
+        return mood;
+    }
+
     public String prompt(String name) {
         StringBuilder out = new StringBuilder();
-        if (enabled && (trust != 50 || closeness != 50 || safety != 50 || rapport != 50 || !mood.isEmpty() || !conflict.isEmpty() || !impression.isEmpty())) {
+        if (enabled && (affection!=50 || familiarity!=50 || tension>0 || trust != 50 || closeness != 50 || safety != 50 || rapport != 50 || !mood.isEmpty() || !conflict.isEmpty() || !impression.isEmpty())) {
             out.append("\n【").append(name).append("对玩家的态度参考】信任：").append(level(trust))
                     .append("，亲近：").append(level(closeness));
+            if (affection!=50) out.append("，好感：").append(level(affection));
+            if (familiarity!=50) out.append("，熟悉：").append(level(familiarity));
+            if (tension>0) out.append("，矛盾程度：").append(tensionLevel(tension));
             if (safety != 50) out.append("，相处安全感：").append(level(safety));
             if (rapport != 50) out.append("，合作默契：").append(level(rapport));
-            if (!mood.isEmpty()) out.append("，情绪：").append(DiaryMemory.excerpt(mood, 40));
+            if (!mood.isEmpty()) out.append("，情绪：").append(DiaryMemory.excerpt(currentMood(), 40));
             if (!conflict.isEmpty()) out.append("，未解决：").append(DiaryMemory.excerpt(conflict, 120));
             if (!impression.isEmpty()) out.append("，印象：").append(DiaryMemory.excerpt(impression, 120));
-            out.append("。仅影响语气，尊重人设和聊天事实，不复述状态，不虚构缘由。接受道歉不等于恢复信任，亲近不等于恋爱。\n");
+            out.append("。用称呼、距离和选择自然表现，不报数值或复述设定。好感与亲近不等于恋爱。");
+            if (trust<50 || tension>0 || !conflict.isEmpty())
+                out.append("情绪平复和道歉不能代替履约。看实际行动再恢复信任，涉及秘密、托付时可以保留或拒绝。当玩家转向饮食、天气等日常话题时，直接聊新话题，不追问旧事。");
+            if (familiarity!=50) out.append("熟悉程度只影响相处方式，习惯以本人说过的话为准，不补写共同经历。");
+            out.append('\n');
         }
         if (length != 0) out.append(name).append("的回复长度：").append(LENGTHS[length]).append("。\n");
         if (!avoid.isEmpty()) out.append(name).append("尽量避开以下措辞或动作（只作表达偏好）：")

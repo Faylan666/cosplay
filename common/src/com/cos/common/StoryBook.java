@@ -227,7 +227,7 @@ public final class StoryBook {
                 .append("只给出第几天时不要推算公历日期。记录时间不是剧情日期。回忆、假设和计划均不改变当前日期。")
                 .append("问当前日期时直接回答，禁止补写前后事件相隔几天或把旧事说成昨天。\n");
         if (moment!=null && !moment.time.isEmpty()) out.append("【本轮时刻】").append(moment.displayTime())
-                .append("。时间跳转已经计入，勿重复推进。时刻未定时不要编造钟点。\n");
+                .append("。已计入时间跳转。旁白和台词共用这个时刻。被问及当前钟点时照写上面的数字，不取整、不另算。未问时无需报时，时刻未定时不要编造钟点。\n");
         if (!day.isEmpty() && StoryDay.dateOnly(last))
             out.append("本轮只用一个角色按规定格式回答日期「").append(day)
                     .append("」，不写旁白、动作、地点、解释或其他发言。\n");

@@ -103,3 +103,11 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - `StoryBar` 展示公共时钟，私聊请求另用该角色的可见范围。世界状态对全群共享。切换存档、编辑原文、截断时不能复用旧游标。历史分支仅保留 `dateFrom < end` 的日期及钟点字段。
 - `StoryCalendar` 复用 `EventMemory` 的有效事件，跳过过时和停用项。群聊共享日记逐段核对原文摘要值和剧情日期，个人视角匹配作者 ID。真实记录时间只用于原日记日历。
 - 回归入口包括 `StoryClockTest`、`StoryDayTest`、`WorldEditorTest` 和 `LongChatTest`。联网模型检查使用虚构聊天，密钥仅运行时输入。
+
+## 关系与剧情时间
+
+- `RoleState` 从最近一次手动校正后回放已选、已回复的互动。`affection` 与 `familiarity` 默认 50，`tension` 默认 0，旧存档有未解决矛盾时默认 25。数值上限为 100。`apologized` 记录同一分歧是否已因道歉缓和。
+- `RoleState.profile` 在缺少明确速度或启用 `autoSpeed` 时，读取人设前 2,000 个 UTF-16 代码单元中的关键词。手动设定的速度优先。角色回复的关系提示使用等级描述，界面可隐藏数值。
+- `StoryDay.coolingSteps` 复用转场判断。待回复的消息仅在请求中预演情绪回落，确认回复后才纳入回放。按明确的小时、换日、周等相对提示计算，离线时间不参与。
+- `GroupRelations` 分开保留个人和公共基准。检查点按角色、基准和知情范围区分。关系修正仅把玩家主动编辑的字段同步给公共基准。
+- 回归测试包括 `EmotionTest`、`RelationshipDialogTest`、`RelationshipUpgradeTest` 和 `ChatStoreTest`。日常自动化测试不使用在线密钥。

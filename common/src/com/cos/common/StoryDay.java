@@ -68,7 +68,14 @@ public final class StoryDay {
         String scene=FOLLOW.matcher(tail).replaceFirst("").replaceFirst("^[\\s，,：:】）)\\]]+","");
         if (scene.matches("(?s)^[（(【]?(?:回忆|倒叙|闪回|梦境|假设).*")) return null;
         if (!explicit) {
-            if (text.endsWith("?") || text.endsWith("？") || token.matches("\\d{1,2}[-/]\\d{1,2}")) return null;
+            if (token.matches("\\d{1,2}[-/]\\d{1,2}")) return null;
+            // A settled scene followed by a question differs from a proposed meeting.
+            if (text.endsWith("?") || text.endsWith("？")) {
+                boolean elapsed=token.endsWith("过去了") || token.equals("睡了一觉");
+                boolean separate=scene.matches("(?s)^.*[。！!\\n].+");
+                boolean current=scene.matches("(?s)^(?:大家[，, ]*)?(?:现在|今天|此刻|当前|我们现在).*");
+                if (!elapsed && !separate && !current) return null;
+            }
             if (token.equals("一点")) return null;
             // A numbered chapter such as 第一天，见面 is an anchor, not an invitation.
             boolean anchor=DAY.matcher(token).matches() && !MOVE.matcher(token).matches();
@@ -76,6 +83,22 @@ public final class StoryDay {
                 return null;
         }
         return head;
+    }
+
+    // Extra cooling units for a completed scene transition. Never infer elapsed time
+    // from the phone clock, a flashback, or a calendar heading without a prior date.
+    static int coolingSteps(String content) {
+        Matcher head=heading(content);
+        if (head==null || ordinal(head)) return 0;
+        String token=head.group(2);
+        if (WEEK.matcher(token).matches()) return 5;
+        Matcher move=MOVE.matcher(token);
+        if (move.matches()) return move.group(1)==null ? 2 : Math.min(5,number(move.group(1))*2);
+        if (token.equals("睡了一觉")) return 1;
+        Matcher hours=HOURS.matcher(token);
+        if (!hours.matches() || hours.group(1)==null) return 0;
+        if (hours.group(1).equals("几")) return 1;
+        return Math.min(5,number(hours.group(1))/2);
     }
 
     // Resolve relative days only. Keep sleep and elapsed hours as evidence in the diary.
