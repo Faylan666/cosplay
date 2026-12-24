@@ -2037,6 +2037,11 @@ public class MainActivity extends Activity {
         if (direct) sb.append("\n历史里的其他人不是本轮发言者。当前只有你（").append(r.name)
                 .append("）在私聊，请直接回复，不加任何署名或频道标签。\n");
         JSONArray msgs = buildMessages(sb.toString());
+        if (direct && msgs.length()>1) {
+            JSONObject last = msgs.getJSONObject(msgs.length()-1);
+            if ("user".equals(last.optString("role")))
+                last.put("content", last.getString("content")+"\n【私聊对象】现在由"+r.name+"本人单独回复，不要代替其他成员发言。");
+        }
         JSONObject body = new JSONObject();
         body.put("model", getModel());
         body.put("stream", true);

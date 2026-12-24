@@ -157,6 +157,8 @@ public class RecallPayloadTest {
             String lastText = msgs.getJSONObject(msgs.length()-1).getString("content");
             if (target.isEmpty()) assertTrue(lastText.startsWith("玩家：" + question + "\n\n【本轮公开回复要求】"));
             else assertTrue(lastText.startsWith("玩家：" + question + "\n\n【本轮私聊回复要求】"));
+            if (!target.isEmpty()) assertTrue(lastText.contains("【私聊对象】现在由"+(target.equals(a)?"林":"梅")+"本人"));
+            else assertFalse(lastText.contains("【私聊对象】"));
             assertFalse(body.contains(a) || body.contains(b));
             assertTrue(body.contains("【群聊】玩家：晚上再去书店。") && body.contains("所在地点：竹溪公园"));
             assertEquals(target.isEmpty(), body.contains("多人聊天的群里"));
