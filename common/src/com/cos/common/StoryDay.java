@@ -70,7 +70,9 @@ public final class StoryDay {
         if (!explicit) {
             if (text.endsWith("?") || text.endsWith("？") || token.matches("\\d{1,2}[-/]\\d{1,2}")) return null;
             if (token.equals("一点")) return null;
-            if (PLAN.matcher(scene).find() && !(DATE.matcher(token).matches() && scene.startsWith("我们约好")))
+            // A numbered chapter such as 第一天，见面 is an anchor, not an invitation.
+            boolean anchor=DAY.matcher(token).matches() && !MOVE.matcher(token).matches();
+            if (!anchor && PLAN.matcher(scene).find() && !(DATE.matcher(token).matches() && scene.startsWith("我们约好")))
                 return null;
         }
         return head;
