@@ -101,6 +101,15 @@ public final class StoryDay {
         return Math.min(5,number(hours.group(1))/2);
     }
 
+    // A relative hour heading describes elapsed time, not a future appointment.
+    // Rephrase only the outgoing player message. Keep the source intact for replay.
+    public static String forChat(String content) {
+        Matcher head=heading(content);
+        if (head==null || !HOURS.matcher(head.group(2)).matches()) return content;
+        String text=content.trim();
+        return text.substring(0,head.end(2)-1)+"已经过去"+text.substring(head.end(2));
+    }
+
     // Resolve relative days only. Keep sleep and elapsed hours as evidence in the diary.
     static String forDiary(String content) {
         Matcher head = heading(content);

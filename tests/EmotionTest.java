@@ -46,7 +46,8 @@ public class EmotionTest {
         check(state(base,log).trust==hurt.trust,"future plan earns no repair");
         turn(log,"我按约定提前到了。","你并没有准时到。");
         check(state(base,log).trust==hurt.trust,"contradicted repair is not evidence");
-        turn(log,"我按约定提前到了。","我看到了，这次你很准时。");
+        turn(log,"【2028年3月8日 15:00】我按约定准时到了，手里拿着两杯咖啡。你看到我了吗？",
+                "看到了。三点整，这回没差。咖啡给我一杯吧。");
         RoleState repaired=state(base,log);
         check(repaired.trust>hurt.trust && repaired.trust<50 && repaired.tension<cooled.tension && !repaired.conflict.isEmpty(),"confirmed follow-through rebuilds trust gradually");
         turn(log,"我按约定提前到了。","准时。");
@@ -75,6 +76,10 @@ public class EmotionTest {
         turn(log,"半小时后见吗？","好。");
         turn(log,"半小时后，大家，今天几号几点？明天打算去哪儿？","七点。");
         check(new StoryDay.Clock(log,null,"",null).moment(log.size()).time.equals("19:00"),"question after time jump versus future plan");
+        check(StoryDay.forChat("半小时后，大家，今天几号几点？").equals("半小时已经过去，大家，今天几号几点？")
+                && StoryDay.forChat("半小时后见吗？").equals("半小时后见吗？")
+                && StoryDay.forChat("【两小时后】出发。").equals("【两小时已经过去】出发。"),
+                "elapsed time in outgoing messages never schedules a second jump");
         String line="一周过去了。你还记得吗？";
         check(ChatPerspective.groupReply("【玩家："+line+"】\n\n【私聊】林：记得。",line).equals("林：记得。")
                 && ChatPerspective.groupReply("【群聊】林：好的\n【群聊·你在场】梅：我也去",line).equals("林：好的\n梅：我也去")

@@ -1063,7 +1063,7 @@ public class MainActivity extends Activity {
             JSONObject m = new JSONObject();
             if ("user".equals(who)) {
                 m.put("role", "user");
-                m.put("content", ChatPerspective.PLAYER_PREFIX + body0);
+                m.put("content", ChatPerspective.PLAYER_PREFIX + (hi==end-1 ? StoryDay.forChat(body0) : body0));
             } else if ("narrator".equals(who)) {
                 // 旁白归入 assistant，带标签以便模型学习格式
                 m.put("role", "assistant");

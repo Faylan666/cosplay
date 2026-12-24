@@ -1948,6 +1948,7 @@ public class MainActivity extends Activity {
             String channel = i == end - 1 && isUser ? "" : SceneAccess.channel(o);
             if (isUser) {
                 m.put("role", "user");
+                if (i == end - 1) body = StoryDay.forChat(body);
                 String reminder = i == end - 1 ? ChatPerspective.knowledgeReminder(body, !direct.isEmpty()) : "";
                 m.put("content", channel + ChatPerspective.PLAYER_PREFIX + body + reminder);
             } else {

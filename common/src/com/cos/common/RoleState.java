@@ -18,8 +18,8 @@ public final class RoleState {
     private static final Pattern FAST = Pattern.compile("情绪敏感|容易动情|热情直爽|自来熟|喜怒形于色");
     private static final Pattern HABIT = Pattern.compile("我(?:习惯|偏爱|最喜欢|喜欢喝|喜欢吃|不吃|不喝|对.{1,8}过敏|(?:平时|通常|每天|一般|向来|从来).{0,6}(?:吃|喝|用|喜欢|睡|起床|跑步|上班|散步|看书))");
     private static final Pattern REPAIR = Pattern.compile("我(?:已经|这次|今天)?(?:按(?:照)?约定(?:提前|准时)?(?:到了|来了|做到了|做完了|还了)|遵守了约定|兑现了(?:承诺|约定)|如约到了|准时到了|没有再迟到|把.{1,12}还给你了)");
-    private static final Pattern ACK = Pattern.compile("提前到|准时|没迟到|没失约|说到做到|我看到了|我收到了|我看见了|做到了|守约|如约|还给我了");
-    private static final Pattern DENY_REPAIR = Pattern.compile("不算|并没|没(?:有)?(?:做到|准时|守约|提前)|又迟到|没说好|没约|不信你|才怪");
+    private static final Pattern ACK = Pattern.compile("提前到|准时|没迟到|没失约|说到做到|看到了|收到了|看见了|这回没差|照约定来的|做到了|守约|如约|还给我了");
+    private static final Pattern DENY_REPAIR = Pattern.compile("不算|并没|没(?:有)?(?:做到|准时|守约|提前|看到|看见|收到)|并不准时|又迟到|没说好|没约|不信你|才怪");
     private static final Pattern FLASHBACK = Pattern.compile("^[\\s【（(]*(?:倒叙|回忆|闪回|梦境|假设|我想起|还记得|梦见)");
     private static final Pattern PRESSURE = Pattern.compile("你必须听我的|我不准你走|你没有选择|我不管你愿不愿意");
     private static final Pattern SPACE = Pattern.compile("我尊重你的选择|我不会勉强你|你可以拒绝|等你准备好了再说");
