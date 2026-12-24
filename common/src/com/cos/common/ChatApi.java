@@ -119,6 +119,9 @@ public final class ChatApi {
     }
 
     public static final class Request {
+        private final StringBuilder streamed = new StringBuilder();
+        public String partial() { return streamed.toString(); }
+
         private final String base;
         private final String key;
         private HttpURLConnection connection;
@@ -148,6 +151,7 @@ public final class ChatApi {
         }
 
         private String execute(JSONObject body, Progress progress, int connectTimeout, int readTimeout) throws Exception {
+            streamed.setLength(0);
             boolean streaming = progress != null;
             URL url = endpoint(base);
             HttpURLConnection conn = (HttpURLConnection) ("http".equalsIgnoreCase(url.getProtocol())
@@ -182,7 +186,7 @@ public final class ChatApi {
                         if (line == null) throw new IOException("API 返回了空响应");
                         if (line.startsWith("\uFEFF")) line = line.substring(1);
                     } while (line.trim().isEmpty());
-                    if (streaming && !line.trim().startsWith("{")) return readEvents(in, line, progress);
+                    if (streaming && !line.trim().startsWith("{")) return readEvents(in, line, progress, streamed);
                     StringBuilder json = new StringBuilder(line);
                     while ((line = in.readLine()) != null) json.append('\n').append(line);
                     return readMessage(json.toString());
@@ -219,9 +223,8 @@ public final class ChatApi {
         return message == null ? "" : string(message, "content").trim();
     }
 
-    private static String readEvents(BufferedReader in, String line, Progress progress) throws Exception {
+    private static String readEvents(BufferedReader in, String line, Progress progress, StringBuilder answer) throws Exception {
         StringBuilder event = new StringBuilder();
-        StringBuilder answer = new StringBuilder();
         long lastUpdate = 0;
         do {
             if (line.startsWith("data:")) {
@@ -240,7 +243,10 @@ public final class ChatApi {
                     JSONObject first = choice(chunk);
                     if (first == null) continue;
                     String reason = string(first, "finish_reason");
-                    checkFinish(reason);
+                    if ("content_filter".equals(reason)) {
+                        answer.setLength(0);
+                        checkFinish(reason);
+                    }
                     JSONObject delta = first.optJSONObject("delta");
                     if (delta == null) delta = first.optJSONObject("message");
                     if (delta != null) {
@@ -254,6 +260,7 @@ public final class ChatApi {
                             }
                         }
                     }
+                    checkFinish(reason);
                     // 部分兼容服务用 finish_reason 结束回复，但仍保持 HTTP 连接。
                     if (!reason.isEmpty() && !"null".equals(reason)) return answer.toString().trim();
                 }

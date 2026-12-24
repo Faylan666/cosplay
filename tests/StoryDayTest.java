@@ -12,6 +12,8 @@ public class StoryDayTest {
     }
     public static void main(String[] args) throws Exception {
         String day="2028-02-28";
+        equal(true,StoryDay.forChat("三天后，我到了。").startsWith("三天已经过去，我到了。"));
+        equal("三天后，我们再出发。",StoryDay.forChat("三天后，我们再出发。"));
         equal(true,StoryDay.dateOnly("现在剧情里是哪一天？只回答剧情日期。"));
         equal(false,StoryDay.dateOnly("现在帮我回忆上次见面，只回答日期。"));
         equal(false,StoryDay.dateOnly("今天要做什么？"));

@@ -35,7 +35,37 @@ public class ChatResponseTest {
         }
     }
 
+    private static void interrupted() throws Exception {
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        String event="data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n";
+        String[] replies={String.format(event,"雨停了。")+String.format(event,"天亮了。"),
+                String.format(event,"天亮了。出发吧。")+"data: [DONE]\n\n",
+                String.format(event,"另一个回答。")+"data: [DONE]\n\n"};
+        java.util.concurrent.atomic.AtomicInteger index=new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/chat/completions",call->{
+            call.getRequestBody().close();
+            byte[] bytes=replies[index.getAndIncrement()].getBytes(StandardCharsets.UTF_8);
+            call.sendResponseHeaders(200,bytes.length);
+            try(OutputStream out=call.getResponseBody()){ out.write(bytes); }
+        });
+        server.start();
+        try {
+            ChatApi.Request request=new ChatApi.Request("http://127.0.0.1:"+server.getAddress().getPort(),"");
+            try {
+                request.execute(new JSONObject(),s->{});
+                throw new AssertionError("missing DONE");
+            } catch(IOException expected) {}
+            String partial=request.partial();
+            if(!partial.equals("雨停了。天亮了。")) throw new AssertionError(partial);
+            String next=request.execute(new JSONObject(),s->{});
+            if(!ChatFlow.merge(partial,next).equals("雨停了。天亮了。出发吧。")) throw new AssertionError(next);
+            String fresh=request.execute(new JSONObject(),s->{});
+            if(!fresh.equals("另一个回答。") || !request.partial().equals(fresh)) throw new AssertionError(fresh);
+        } finally { server.stop(0); }
+    }
+
     public static void main(String[] args) throws Exception {
+        interrupted();
         String partial = "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"半篇日记\"}}]}";
         reject(partial, 200, false, "长度");
         reject("data: " + partial.replace("message", "delta") + "\n\ndata: [DONE]\n\n", 200, true, "长度");

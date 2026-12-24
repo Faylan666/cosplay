@@ -111,3 +111,9 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - `StoryDay.coolingSteps` 复用转场判断。待回复的消息仅在请求中预演情绪回落，确认回复后才纳入回放。按明确的小时、换日、周等相对提示计算，离线时间不参与。
 - `GroupRelations` 分开保留个人和公共基准。检查点按角色、基准和知情范围区分。关系修正仅把玩家主动编辑的字段同步给公共基准。
 - 回归测试包括 `EmotionTest`、`RelationshipDialogTest`、`RelationshipUpgradeTest` 和 `ChatStoreTest`。日常自动化测试不使用在线密钥。
+
+### 聊天请求与中断恢复（cos 7.7 / coss 6.7）
+
+- 两款应用先选取当前角色可见的记录，再由 ChatTuning 估计输入长度。候选窗口分别为 12、24、96 条，自定义模式按预算选 12～192 条。每条按 ASCII 四个字符约一个 Token、其他 UTF-16 单元约一个 Token 估算，另留消息开销。历史和设定仍有独立字符上限。
+- ChatOptions 只调整聊天。ChatFlow 在发送前展示请求体，ChatApi 在传输时单独添加鉴权头。继续生成时附上未完成的 assistant 文本和续写指令，重新生成复用原请求。速度和临时片段不写入存档。
+- ChatResponseTest 使用本地 HTTP 服务模拟提前断流、尾段重叠和重新生成。ChatOptionsTest 覆盖 Android 6 和 14 的预算、预览取消、默认值和长文本折叠。

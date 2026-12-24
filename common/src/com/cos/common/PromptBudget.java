@@ -25,7 +25,7 @@ public final class PromptBudget {
         return result;
     }
 
-    private static String[] fitWithin(int left, String query, String[] fields) {
+    static String[] fitWithin(int left, String query, String[] fields) {
         String[] result = fields.clone();
         int count = fields.length;
         boolean[] done = new boolean[count];

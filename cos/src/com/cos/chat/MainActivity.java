@@ -36,6 +36,9 @@ import com.cos.common.ArchiveRecovery;
 import com.cos.common.ArchiveSearch;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ChatTuning;
+import com.cos.common.ChatOptions;
+import com.cos.common.ChatFlow;
 import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.StoryBook;
@@ -180,7 +183,7 @@ public class MainActivity extends Activity {
     private View retryRow;
 
     /** 每次请求只带最近这么多条历史（存档仍保存全量）。 */
-    private static final int HIST_WINDOW = 24;
+    private int historyWindow() { return new ChatTuning(prefs).window(); }
 
     private final List<JSONObject> history = new PagedChat();
     private ChatApi.Request chatRequest;
@@ -922,7 +925,7 @@ public class MainActivity extends Activity {
             String name = slotName(slotIndex);
             setSending(true);
             ((PagedChat) history).prepareTurn(null, "", new StoryBook(prefs, sid).dateTimeline(),
-                    alternate, HIST_WINDOW, prefs.getBoolean(StoryRecall.ENABLED, false),
+                    alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(sid), false),
                     copy -> RoleState.evaluate(base, copy, name, false, alternate),
                     () -> {
@@ -940,7 +943,15 @@ public class MainActivity extends Activity {
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             chatRequest = request;
             setSending(true);
-            new Thread(() -> streamCompletion(request, body, generation, sid)).start();
+            ChatFlow flow = new ChatFlow(body, request, prefs, this::newDialog,
+                    () -> isCurrent(generation, sid), () -> {
+                        chatRequest = null;
+                        setSending(false);
+                        removeTyping();
+                        removePreview();
+                        offerRetry();
+                    }, true);
+            flow.start(() -> streamCompletion(flow, generation, sid));
         } catch (Exception e) {
             setSending(false);
             removeTyping();
@@ -984,7 +995,6 @@ public class MainActivity extends Activity {
         JSONObject body = new JSONObject();
         body.put("model", getModel());
         body.put("stream", true);
-        body.put("temperature", 0.8);
 
         JSONArray msgs = new JSONArray();
         int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
@@ -1013,7 +1023,6 @@ public class MainActivity extends Activity {
             sysBuf.append(buildMeBlock(slotIndex, settings[2]));
             sysBuf.append("【你扮演的主角：").append(mainName).append("】\n").append(settings[3]);
             String memBlock = buildMemoryBlock(slotIndex);
-            if (!TextUtils.isEmpty(memBlock)) sysBuf.append("\n\n").append(memBlock);
             // 输出格式约定：旁白 / 主角 / 客串角色
             sysBuf.append("\n\n【输出格式】\n");
             sysBuf.append("你要输出 0~3 段，每段以标签开头，另起一行写内容：\n");
@@ -1027,7 +1036,8 @@ public class MainActivity extends Activity {
             sysBuf.append("2. 旁白通常 1~2 句，不必每轮都写。\n");
             sysBuf.append("3. 主角台词占主体，客串角色通常不超过一个。\n");
             sysBuf.append("4. 说话方式跟着当下的情绪走：这一句想安抚、想岔开、想追问，语气自然不一样。\n");
-            sysBuf.append(EventMemory.context(history, history, end, null, "", book.dateTimeline(), HIST_WINDOW,
+            if (!TextUtils.isEmpty(memBlock)) sysBuf.append("\n\n").append(memBlock);
+            sysBuf.append(EventMemory.context(history, history, end, null, "", book.dateTimeline(), historyWindow(),
                     prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(slotId(slotIndex)), false)));
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
@@ -1038,7 +1048,7 @@ public class MainActivity extends Activity {
         }
         final int sanLevel = sanitizeLevel();
         ReplyStyle style = new ReplyStyle();
-        int fromIdx = Math.max(0, end - HIST_WINDOW);
+        int fromIdx = Math.max(0, end - historyWindow());
         String[] context = PromptBudget.history(history, fromIdx, end);
         for (int hi = fromIdx; hi < end; hi++) {
             JSONObject h = history.get(hi);
@@ -1079,14 +1089,14 @@ public class MainActivity extends Activity {
         }
         if (end>0) msgs = StoryDay.focus(msgs,day,ChatApi.string(history.get(end-1),"content"));
         body.put("messages", msgs);
-        return body;
+        return new ChatTuning(prefs).configure(body);
     }
 
-    private void streamCompletion(ChatApi.Request request, JSONObject body, int generation,
+    private void streamCompletion(ChatFlow flow, int generation,
                                   String sid) {
         final TextView[] preview = {null};
         try {
-            String answer = request.execute(body, text -> ui.post(() -> {
+            String answer = flow.execute(text -> ui.post(() -> {
                 if (!isCurrent(generation, sid)) return;
                 removeTyping();
                 if (previewRow == null) {
@@ -1116,6 +1126,11 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             ui.post(() -> {
                 if (!isCurrent(generation, sid)) return;
+                if (flow.recover(e)) {
+                    removeTyping();
+                    removePreview();
+                    return;
+                }
                 chatRequest = null;
                 setSending(false);
                 removeTyping();
@@ -1752,7 +1767,7 @@ public class MainActivity extends Activity {
         if (prefs.getBoolean(EventMemory.key(slotId(activeSlot)), false))
             block = "记忆 2.0 已开启。请在「日记 → 记忆 2.0 → 预览召回内容与来源」核对事件。以下只展示原有记忆与回顾。\n" + block;
         if (prefs.getBoolean(StoryRecall.ENABLED, false))
-            block += StoryRecall.summary(history, history.size(), HIST_WINDOW);
+            block += StoryRecall.summary(history, history.size(), historyWindow());
         block += new StoryBook(prefs, slotId(activeSlot)).datedContext(history,false,history,history.size(),null,"");
         newDialog().setTitle("发送给模型的记忆预览")
                 .setMessage(block.isEmpty() ? "当前设置下没有会发送的记忆" : block)
@@ -2768,6 +2783,7 @@ public class MainActivity extends Activity {
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
+        ChatOptions tuning = new ChatOptions(box, prefs);
         android.widget.Button testButton = new android.widget.Button(this);
         testButton.setText("测试连接");
         box.addView(testButton);
@@ -2879,7 +2895,9 @@ public class MainActivity extends Activity {
                 toast("请等回复结束再切换界面风格");
                 return;
             }
-            design.save(prefs.edit())
+            SharedPreferences.Editor options = prefs.edit();
+            if (!tuning.save(options)) return;
+            design.save(options)
                     .putString("key", keyEt.getText().toString().trim())
                     .putString("base", base)
                     .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))

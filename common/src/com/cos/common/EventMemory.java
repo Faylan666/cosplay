@@ -163,7 +163,9 @@ public final class EventMemory {
             scores.get(score).add(e);
         }
         List<Event> result = new ArrayList<>();
+        Set<String> unique=new HashSet<>();
         for (List<Event> bucket : scores.values()) for (Event e : bucket) {
+            if (!unique.add(e.day+"\n"+e.text)) continue;
             result.add(e);
             if (result.size() == 6) return result;
         }

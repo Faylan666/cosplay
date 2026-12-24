@@ -36,6 +36,9 @@ import com.cos.common.ArchiveRecovery;
 import com.cos.common.ArchiveSearch;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ChatTuning;
+import com.cos.common.ChatOptions;
+import com.cos.common.ChatFlow;
 import com.cos.common.PlotBranch;
 import com.cos.common.PromptBudget;
 import com.cos.common.SceneAccess;
@@ -183,7 +186,7 @@ public class MainActivity extends Activity {
     private final List<Role> cast = new ArrayList<>();
     // 聊天记录：{"role":"user"|"assistant"|"narrator","name":"","content":""}
     /** 每次请求只带最近这么多条历史（存档仍保存全量）。 */
-    private static final int HIST_WINDOW = 24;
+    private int historyWindow() { return new ChatTuning(prefs).window(); }
 
     private final List<JSONObject> log = new PagedChat();
 
@@ -847,7 +850,7 @@ public class MainActivity extends Activity {
                         preview.append("记忆 2.0 已开启。请在「日记 → 记忆 2.0」按群聊或私聊范围预览事件。\n");
                     if (prefs.getBoolean(StoryRecall.ENABLED, false)) {
                         preview.append("以下剧情摘录按当前在场成员的共同可见范围预览，发言后会重新选取。\n")
-                                .append(StoryRecall.summary(shared, shared.size(), HIST_WINDOW));
+                                .append(StoryRecall.summary(shared, shared.size(), historyWindow()));
                     }
                     preview.append("以下为个人私聊可用日记。群内逐轮只引用来源对在场成员都可见的日记，台前模式不发送个人日记。\n");
                     for (Diary d : selected) {
@@ -1575,7 +1578,7 @@ public class MainActivity extends Activity {
             final int cursor = nextCursor;
             setSending(true);
             ((PagedChat) log).prepareTurn(viewers, target, new StoryBook(prefs, aid).dateTimeline(),
-                    alternate, HIST_WINDOW, prefs.getBoolean(StoryRecall.ENABLED, false),
+                    alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(aid), false), copy -> {
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
                 for (int i = 0; i < names.size(); i++)
@@ -1601,8 +1604,16 @@ public class MainActivity extends Activity {
             int orderRevision = roundOrderRevision;
             String fallbackSpeaker = turnCast.get(0).name;
             boolean streamPreview = who != null || turnCast.size() == cast.size();
-            new Thread(() -> runTurn(request, body, who, generation, aid, cursor,
-                    orderRevision, requestedSpeaker, fallbackSpeaker, streamPreview)).start();
+            ChatFlow flow = new ChatFlow(body, request, prefs, this::newDialog,
+                    () -> isCurrent(generation, aid), () -> {
+                        chatRequest = null;
+                        setSending(false);
+                        removeTyping();
+                        removePreview();
+                        offerRetry();
+                    }, streamPreview);
+            flow.start(() -> runTurn(flow, who, generation, aid, cursor,
+                    orderRevision, requestedSpeaker, fallbackSpeaker, streamPreview));
         } catch (Exception e) {
             setSending(false);
             removeTyping();
@@ -1648,12 +1659,12 @@ public class MainActivity extends Activity {
                 && !isFinishing() && !isDestroyed();
     }
 
-    private void runTurn(ChatApi.Request request, JSONObject body, String who, int generation,
+    private void runTurn(ChatFlow flow, String who, int generation,
                          String aid, int nextCursor, int orderRevision, Role requestedSpeaker, String fallbackSpeaker,
                          boolean streamPreview) {
         final TextView[] preview = {null};
         try {
-            String rawAnswer = request.execute(body, text -> ui.post(() -> {
+            String rawAnswer = flow.execute(text -> ui.post(() -> {
                 if (!streamPreview || !isCurrent(generation, aid)) return;
                 removeTyping();
                 if (previewRow == null) {
@@ -1725,6 +1736,11 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             ui.post(() -> {
                 if (!isCurrent(generation, aid)) return;
+                if (flow.recover(e)) {
+                    removeTyping();
+                    removePreview();
+                    return;
+                }
                 chatRequest = null;
                 setSending(false);
                 removeTyping();
@@ -1900,7 +1916,7 @@ public class MainActivity extends Activity {
     }
 
     private int promptWindow() {
-        return HIST_WINDOW + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.LOOKBACK : 0);
+        return historyWindow() + (prefs.getBoolean(StoryRecall.ENABLED, false) ? StoryRecall.LOOKBACK : 0);
     }
 
     private JSONArray buildMessages(String extraSystem) throws Exception {
@@ -1916,14 +1932,14 @@ public class MainActivity extends Activity {
         StoryDay.Moment moment = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).moment(until);
         String day = moment.day;
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
-                + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), HIST_WINDOW,
+                + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), historyWindow(),
                     prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(archName()), false))
                 + book.withClock(visible,generatingChoice,direct,moment)
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
         final int sanLevel = sanitizeLevel();
         ReplyStyle style = new ReplyStyle();
-        int from = Math.max(0, end - HIST_WINDOW);
+        int from = Math.max(0, end - historyWindow());
         String[] context = PromptBudget.history(visible, from, end);
         for (int i = from; i < end; i++) {
             JSONObject o = visible.get(i);
@@ -2017,9 +2033,8 @@ public class MainActivity extends Activity {
         JSONObject body = new JSONObject();
         body.put("model", getModel());
         body.put("stream", true);
-        body.put("temperature", 0.8);
         body.put("messages", msgs);
-        return body;
+        return new ChatTuning(prefs).configure(body);
     }
 
     private JSONObject buildStageBody(List<Role> turnCast) throws Exception {
@@ -2034,9 +2049,10 @@ public class MainActivity extends Activity {
         List<JSONObject> interaction = SceneAccess.relationshipView(log, chatViewers(), "");
         String[] settings = settingsFor(turnCast);
         int field = 3;
+        StringBuilder attitudes = new StringBuilder();
         for (Role r : turnCast) {
             sb.append("\n【").append(r.name).append("】\n").append(settings[field++]).append("\n");
-            sb.append(GroupRelations.promptState(r.profile(), interaction, r.name, r.uid,
+            attitudes.append(GroupRelations.promptState(r.profile(), interaction, r.name, r.uid,
                     eligible, "", generatingChoice).prompt(r.name));
             // A shared stage request never includes individual diary text.
         }
@@ -2076,13 +2092,13 @@ public class MainActivity extends Activity {
         sb.append("8. 每个人说话的句式和节奏都不一样，别让几个人听起来像同一个人。\n");
         sb.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
 
+        sb.append(attitudes);
         JSONArray msgs = buildMessages(sb.toString());
         JSONObject body = new JSONObject();
         body.put("model", getModel());
         body.put("stream", true);
-        body.put("temperature", 0.8);
         body.put("messages", msgs);
-        return body;
+        return new ChatTuning(prefs).configure(body);
     }
 
     private TextView findBody(View wrap) {
@@ -3407,6 +3423,7 @@ public class MainActivity extends Activity {
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText modelEt = field(box, "模型", getModel(), false);
+        ChatOptions tuning = new ChatOptions(box, prefs);
         android.widget.Button testButton = new android.widget.Button(this);
         testButton.setText("测试连接");
         box.addView(testButton);
@@ -3523,7 +3540,9 @@ public class MainActivity extends Activity {
                 toast("请等回复结束再切换界面风格");
                 return;
             }
-            design.save(prefs.edit())
+            SharedPreferences.Editor options = prefs.edit();
+            if (!tuning.save(options)) return;
+            design.save(options)
                     .putString("key", keyEt.getText().toString().trim())
                     .putString("base", base)
                     .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))

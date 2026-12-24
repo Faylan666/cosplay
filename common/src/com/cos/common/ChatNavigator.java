@@ -183,9 +183,21 @@ public final class ChatNavigator {
             row = group.getChildAt(group.getChildCount() - 1);
         }
         TextView body = (TextView) row;
+        fold(body);
         body.setTag(message);
         marker(body, message);
         ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit, review);
+    }
+
+    static void fold(TextView body) {
+        CharSequence full = body.getText();
+        if (full.length() > 800) {
+            int cut = Character.isLowSurrogate(full.charAt(450)) ? 449 : 450;
+            CharSequence folded = new android.text.SpannableStringBuilder(full, 0, cut).append("…\n展开全文 ▾");
+            body.setText(folded);
+            body.setOnClickListener(v -> body.setText(body.length() == folded.length()
+                    ? new android.text.SpannableStringBuilder(full).append("\n收起 ▴") : folded));
+        }
     }
 
     private void marker(TextView body, JSONObject message) {
@@ -237,6 +249,8 @@ public final class ChatNavigator {
         }
         TextView target = scroll.findViewWithTag(message);
         if (target == null) return;
+        if (target.hasOnClickListeners() && target.getText().toString().endsWith("展开全文 ▾"))
+            target.performClick();
         highlighted = target;
         original = target.getText();
         SpannableString copy = new SpannableString(original);

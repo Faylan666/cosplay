@@ -17,6 +17,12 @@ cos and coss are native Android apps for AI roleplay, written in Java. Create a 
 2. Open Settings (设置) and enter your own API key. The defaults are `https://api.deepseek.com/v1` and `deepseek-chat`. For another provider, change both the base URL and model name.
 3. Create a save (存档), set up or import a character profile (人设), and send your first message.
 
+## Long conversations
+
+Open 设置 → 聊天参数与上下文 to adjust temperature (default 0.8), maximum output (1,024 tokens), and estimated input size. Choose 4,096, 12,288 (default), 32,768 or a custom budget. Settings and the latest message take priority and can exceed the estimate.
+
+Enable request previews to inspect the conversation and memories before sending. Cancelling keeps your input. Tap a long message to expand it. Streaming speed is optional. After a stream interruption, continue or try again. Copy any unfinished text you want to keep before closing the dialog.
+
 ## Highlights
 
 - **Appearance.** In Settings → Interface style (设置 → 界面风格), choose Adaptive Glass, Liquid Glass, Frosted Glass, or Classic. Pick one of five accent colors for glass styles and tap Save (保存). You can customize the wallpaper and chat bubbles under 聊天外观.
@@ -44,7 +50,7 @@ The script produces `cos.apk` and `coss.apk` in the repository root without Grad
 
 ## Known limitations
 
-- Regular chat includes up to 24 recent visible messages. Optional story recall (动态剧情回顾) searches up to 1,200 earlier visible messages for up to five excerpts. It is off by default. Excerpts can miss details, and models can misremember events.
+- Balanced mode includes up to 24 recent visible messages. Optional story recall (动态剧情回顾) searches up to 1,200 earlier visible messages for up to five excerpts. It is off by default. Excerpts can miss details, and models can misremember events.
 - In coss, characters in the same save share the long-term memory library and world state. Keep private facts out of these shared fields.
 - Published APKs use a debug signing key. A build signed with another key cannot replace an existing installation directly. Export a backup outside the app before uninstalling. Uninstalling removes local saves and recovery copies.
 

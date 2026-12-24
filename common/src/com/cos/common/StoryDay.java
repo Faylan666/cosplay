@@ -105,6 +105,12 @@ public final class StoryDay {
     // Rephrase only the outgoing player message. Keep the source intact for replay.
     public static String forChat(String content) {
         Matcher head=heading(content);
+        if (head!=null && !ordinal(head) && (WEEK.matcher(head.group(2)).matches() || MOVE.matcher(head.group(2)).matches())) {
+            String scene=content.trim();
+            if (head.group(2).endsWith("后"))
+                scene=scene.substring(0,head.end(2)-1)+"已经过去"+scene.substring(head.end(2));
+            return scene+"\n【时间核对】本次转场已计入当前日期，勿再次累加。空白期间的互动未知，不能据此认定守约或失约。";
+        }
         if (head==null || !HOURS.matcher(head.group(2)).matches()) return content;
         String text=content.trim();
         return text.substring(0,head.end(2)-1)+"已经过去"+text.substring(head.end(2));
