@@ -2,7 +2,7 @@
 
 [中文首页](README.md) · [English overview](README_EN.md) · [下载历史版本](https://github.com/Faylan666/cosplay/releases)
 
-## cos 7.9 / coss 6.9 候选版 · 备份与角色记忆
+## cos 7.9 / coss 6.9 · 备份与角色记忆
 
 本版合并原定 7.8 / 6.8 的数据保护功能。升级前请先用旧版导出重要存档，保留原安装和备份文件。
 
