@@ -28,6 +28,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import static com.cos.common.ContextFilter.*;
+import com.cos.common.ApiVault;
+import com.cos.common.SecureBackup;
 import com.cos.common.ArchiveBackup;
 import com.cos.common.ChatStore;
 import com.cos.common.PagedChat;
@@ -234,6 +236,8 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 showSettings();
             });
+        } else if (b == null) {
+            encrypted().remind(this::showArchiveBackup);
         }
     }
 
@@ -717,7 +721,7 @@ public class MainActivity extends Activity {
     // ================= 配置读取 =================
 
     // API 配置是全局的：一份 Key 所有存档共用
-    private String getKey()   { return prefs.getString("key", ""); }
+    private String getKey()   { return ApiVault.read(prefs, getBase()); }
     private String getBase()  { return prefs.getString("base", DEF_BASE_URL); }
     private String getModel() { return prefs.getString("model", DEF_MODEL); }
 
@@ -924,7 +928,7 @@ public class MainActivity extends Activity {
             JSONObject base = relation(slotIndex);
             String name = slotName(slotIndex);
             setSending(true);
-            ((PagedChat) history).prepareTurn(null, "", new StoryBook(prefs, sid).dateTimeline(),
+            ((PagedChat) history).prepareTurn(null, "", chatStore.story(sid).dateTimeline(),
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(sid), false),
                     copy -> RoleState.evaluate(base, copy, name, false, alternate),
@@ -998,7 +1002,7 @@ public class MainActivity extends Activity {
 
         JSONArray msgs = new JSONArray();
         int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
-        StoryBook book = new StoryBook(prefs,slotId(slotIndex));
+        StoryBook book = chatStore.story(slotId(slotIndex));
         StoryDay.Moment moment = new StoryDay.Clock(history,null,"",book.dateTimeline()).moment(end);
         String day = moment.day;
         String mainName = slotName(slotIndex);
@@ -1189,7 +1193,7 @@ public class MainActivity extends Activity {
         if (count < Integer.MAX_VALUE) count++;
         prefs.edit().putInt(counter, count).apply();
         if (diaryRequest == null && (count >= every || (prefs.getBoolean("diaryOnDayChange",false)
-                && DiaryBatch.crossedDay(history,diaryAnchor(sid),null,new StoryBook(prefs,sid).dateTimeline()))))
+                && DiaryBatch.crossedDay(history,diaryAnchor(sid),null,chatStore.story(sid).dateTimeline()))))
             startDiary(slotIndex,every);
     }
 
@@ -1202,7 +1206,7 @@ public class MainActivity extends Activity {
     }
 
     private List<DiaryBatch> diaryBatches(int slot, int total, int calls) throws Exception {
-        return DiaryBatch.plan(history, diaryAnchor(slotId(slot)), total, diarySpan(), slotName(slot), null, calls, new StoryBook(prefs, slotId(slot)).dateTimeline());
+        return DiaryBatch.plan(history, diaryAnchor(slotId(slot)), total, diarySpan(), slotName(slot), null, calls, chatStore.story(slotId(slot)).dateTimeline());
     }
 
     private void startDiary(int slotIndex, int interval) {
@@ -1345,7 +1349,7 @@ public class MainActivity extends Activity {
     }
 
     private void editClock() {
-        new StoryDialogs(new StoryBook(prefs, slotId(activeSlot)), this::newDialog, history).world();
+        new StoryDialogs(chatStore.story(slotId(activeSlot)), this::newDialog, history).world();
     }
 
     private void showDiaryMenu() {
@@ -1354,7 +1358,7 @@ public class MainActivity extends Activity {
         String pending = DiaryBatch.pendingLabel(history, diaryAnchor(id), null);
         String write = "现在写一篇 · " + pending + "，每篇最多 " + diarySpan() + " 条";
 
-        StoryDialogs stories = new StoryDialogs(new StoryBook(prefs, slotId(activeSlot)), this::newDialog, history).withNavigator(navigator);
+        StoryDialogs stories = new StoryDialogs(chatStore.story(slotId(activeSlot)), this::newDialog, history).withNavigator(navigator);
         newDialog()
                 .setTitle("\u65e5\u8bb0 \u00b7 " + slotName(activeSlot) + "\uff08" + readDiaries(slotId(activeSlot)).size() + " \u7bc7\uff09")
                 .setItems(new String[]{
@@ -1384,7 +1388,7 @@ public class MainActivity extends Activity {
                     else if (which == 8) chooseStyle();
                     else if (which == 9) stories.world();
                     else if (which == 10 || which == 11) {
-                        EventDialogs events = new EventDialogs(this, prefs, id, this::newDialog, history,
+                        EventDialogs events = new EventDialogs(this, prefs, chatStore, id, this::newDialog, history,
                                 navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(slotId(activeSlot)));
                         if (which == 10) events.open(null, null);
                         else events.calendar(null, null, i -> showDiaryDetail(id, i, readDiaries(id).get(i)));
@@ -1768,7 +1772,7 @@ public class MainActivity extends Activity {
             block = "记忆 2.0 已开启。请在「日记 → 记忆 2.0 → 预览召回内容与来源」核对事件。以下只展示原有记忆与回顾。\n" + block;
         if (prefs.getBoolean(StoryRecall.ENABLED, false))
             block += StoryRecall.summary(history, history.size(), historyWindow());
-        block += new StoryBook(prefs, slotId(activeSlot)).datedContext(history,false,history,history.size(),null,"");
+        block += chatStore.story(slotId(activeSlot)).datedContext(history,false,history,history.size(),null,"");
         newDialog().setTitle("发送给模型的记忆预览")
                 .setMessage(block.isEmpty() ? "当前设置下没有会发送的记忆" : block)
                 .setPositiveButton("关闭", null)
@@ -2132,11 +2136,27 @@ public class MainActivity extends Activity {
         launchDocument(Intent.createChooser(intent, label), request, id);
     }
 
+    private SecureBackup encrypted() {
+        return new SecureBackup(this, this::newDialog, "cos", prefs, chatStore, this::loadSlots);
+    }
+
     private void showArchiveBackup() {
         newDialog()
                 .setTitle("备份 / 恢复存档")
-                .setItems(new String[]{"导出当前存档（JSON）", "从备份恢复为新存档", "导出压缩存档（JSON.GZ）", "本机自动备份与恢复"}, (dialog, which) -> {
-                    if (which == 3) {
+                .setItems(new String[]{"导出当前存档（JSON）", "从备份恢复为新存档", "导出压缩存档（JSON.GZ）", "本机自动备份与恢复",
+                        "加密备份全部存档", "恢复加密备份（创建副本）", "定期备份提醒"}, (dialog, which) -> {
+                    if (which == 6) {
+                        encrypted().schedule();
+                    } else if (which == 5) {
+                        pickDocument(SecureBackup.IMPORT,null,"选择加密备份");
+                    } else if (which == 4) {
+                        if (sending || diaryRequest != null) { toast("请等回复和日记写完再备份"); return; }
+                        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("application/octet-stream");
+                        intent.putExtra(Intent.EXTRA_TITLE, "cos-all.csb");
+                        launchDocument(intent,SecureBackup.EXPORT,null);
+                    } else if (which == 3) {
                         recovery.show(slotId(activeSlot), this::previewArchiveBackup);
                     } else if (which == 1) {
                         pickDocument(REQ_IMPORT_ARCHIVE, null, "选择 JSON 或 JSON.GZ 存档");
@@ -2305,6 +2325,10 @@ public class MainActivity extends Activity {
         pendingDocumentId = null;
         pendingDocumentRequest = 0;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == SecureBackup.EXPORT || request == SecureBackup.IMPORT) {
+            encrypted().begin(data.getData(),request == SecureBackup.EXPORT,saveSlots);
+            return;
+        }
         if (request == REQ_IMPORT_ARCHIVE) {
             readArchiveBackup(data.getData());
             return;
@@ -2782,6 +2806,7 @@ public class MainActivity extends Activity {
         box = GlassSettings.section(glass, page, "模型服务");
         final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
+        ApiVault.bind(prefs, baseEt, keyEt);
         final EditText modelEt = field(box, "模型", getModel(), false);
         ChatOptions tuning = new ChatOptions(box, prefs);
         android.widget.Button testButton = new android.widget.Button(this);
@@ -2897,8 +2922,14 @@ public class MainActivity extends Activity {
             }
             SharedPreferences.Editor options = prefs.edit();
             if (!tuning.save(options)) return;
+            String entered = keyEt.getText().toString().trim();
+            if (!ApiVault.save(options, base, entered)
+                    && !(base.equals(getBase()) && entered.equals(prefs.getString("key","")))) {
+                keyEt.setError("无法安全保存密钥，请解锁设备后重试");
+                keyEt.requestFocus();
+                return;
+            }
             design.save(options)
-                    .putString("key", keyEt.getText().toString().trim())
                     .putString("base", base)
                     .putString("model", emptyTo(modelEt.getText().toString(), DEF_MODEL))
                     .putInt("memoryCount", parseInt(memEt.getText().toString(), 5, 0, 30))

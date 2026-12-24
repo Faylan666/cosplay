@@ -329,10 +329,20 @@ public final class StoryDay {
     }
 
     public static JSONArray focus(JSONArray messages, String day, String question) throws JSONException {
-        if (day.isEmpty() || !dateOnly(question) || messages.length()<2) return messages;
+        if (day.isEmpty() || messages.length()<2) return messages;
+        boolean exact=dateOnly(question);
+        if (!exact && !question.matches("(?s).*(?:现在|今天|此刻|当前)(?:是|到)?(?:几号|几月几号|几月几日|第几天|什么日期)了?[呢吗？?。 ]*")) return messages;
         JSONObject last = messages.getJSONObject(messages.length()-1);
         if (!"user".equals(last.optString("role"))) return messages;
         JSONObject copy = new JSONObject(last.toString());
+        if (!exact) {
+            // Anchor relative transitions at the point of the question. Keep other
+            // requests and the complete visible context in this turn.
+            copy.put("content",last.getString("content")+"\n【当前日期】剧情时钟已经结算完毕，今天是"+day+"，直接使用这个日期，不再叠加天数。");
+            JSONArray result = new JSONArray();
+            for (int i=0;i<messages.length()-1;i++) result.put(messages.get(i));
+            return result.put(copy);
+        }
         copy.put("content",last.getString("content")+"\n【本轮日期核对】当前剧情日期已经确定为「"+day+"」。保留角色标签，正文只写引号内的日期原文，不加称呼、语气词或标点。");
         return new JSONArray().put(messages.getJSONObject(0)).put(copy);
     }

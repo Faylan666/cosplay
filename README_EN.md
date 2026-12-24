@@ -51,18 +51,18 @@ The script produces `cos.apk` and `coss.apk` in the repository root without Grad
 ## Known limitations
 
 - Balanced mode includes up to 24 recent visible messages. Optional story recall (动态剧情回顾) searches up to 1,200 earlier visible messages for up to five excerpts. It is off by default. Excerpts can miss details, and models can misremember events.
-- In coss, characters in the same save share the long-term memory library and world state. Keep private facts out of these shared fields.
+- In the 7.9 / 6.9 candidate, coss can limit a memory to one character’s private chat. Review older entries before enabling recall. Keep private facts out of shared memories and the shared world state.
 - Published APKs use a debug signing key. A build signed with another key cannot replace an existing installation directly. Export a backup outside the app before uninstalling. Uninstalling removes local saves and recovery copies.
 
 ## Third-party APIs and data
 
 Chats and diaries are stored locally. When generating replies, diary entries, or rewrites, the app sends relevant context to the configured provider. This can include character and player profiles, messages, diary excerpts, long-term memories, and world state. **Private chats limit what characters can see. The model provider still receives the relevant private messages.**
 
-System backup is disabled. Before switching phones or uninstalling, export each save under 人设 (cos) or 存档 (coss) → 备份 / 恢复存档. Exports contain chats and diaries. Re-enter your API key on the new device.
+System backup is disabled. Before switching phones or uninstalling, export saves under 人设 (cos) or 存档 (coss) → 备份 / 恢复存档. Exports contain chats and diaries. Re-enter your API key on the new device.
 
 Android 6 requires HTTPS. On Android 7 and newer, HTTP is limited to the exact hosts `localhost`, `127.0.0.1`, and `10.0.2.2` (typically the emulator host). Other LAN endpoints also require HTTPS. Update old HTTP base URLs manually.
 
-Use a trusted HTTPS endpoint. Keep API keys and backups private. The app lock does not encrypt stored data or exports. Your provider sets its own pricing, retention policies, and terms. Check generated details against the original conversation before saving important information.
+Use a trusted HTTPS endpoint. Keep API keys and backups private. The app lock controls access. Single-save JSON and JSON.GZ exports remain unencrypted. In the 7.9 / 6.9 candidate, choose 加密备份全部存档 to protect all saves with a password. Keep the password safe. It cannot be recovered. Images, drafts, API keys and app settings are excluded. The app uses Android Keystore for credentials and clears the key field when you edit the service address. Your provider sets its own pricing, retention policies, and terms. Check generated details against the original conversation before saving important information.
 
 ## Roadmap
 

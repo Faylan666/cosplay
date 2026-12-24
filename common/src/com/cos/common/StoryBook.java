@@ -14,7 +14,14 @@ public final class StoryBook {
     private final SharedPreferences prefs;
     private final String id;
 
+    private final MemoryIndex index;
+
     public StoryBook(SharedPreferences prefs, String id) {
+        this(prefs, id, null);
+    }
+
+    StoryBook(SharedPreferences prefs, String id, MemoryIndex index) {
+        this.index = index;
         this.prefs = prefs;
         this.id = id;
         memories = read("memories");
@@ -48,6 +55,7 @@ public final class StoryBook {
     }
 
     void save() {
+        if (index != null) index.forget(id);
         prefs.edit().putString("memories_" + id, memories.toString())
                 .putString("timeline_" + id, timeline.toString()).apply();
     }
@@ -61,6 +69,18 @@ public final class StoryBook {
         JSONObject item = put(new JSONObject(), "type", TYPES[type]);
         put(item, "text", text);
         return put(item, "locked", locked);
+    }
+
+    Map<String,String> names() {
+        Map<String,String> names = new LinkedHashMap<>();
+        JSONArray cast = read("cast");
+        for (int i=0; i<cast.length(); i++) {
+            JSONObject member = cast.optJSONObject(i);
+            if (member == null) continue;
+            String uid = ChatApi.string(member,"uid");
+            if (!uid.isEmpty()) names.put(uid,ChatApi.string(member,"name"));
+        }
+        return names;
     }
 
     boolean contains(String text, int except) {
@@ -168,8 +188,10 @@ public final class StoryBook {
         Set<String> terms = pairs(query.toString()), current = pairs(last);
         int topics = MemoryRules.topics(last);
         TreeMap<Integer,List<String>> ranked = new TreeMap<>(Collections.reverseOrder());
-        for (int i = memories.length() - 1; i >= 0; i--) {
-            JSONObject item = memories.optJSONObject(i);
+        JSONArray eligible = index == null ? memories : index.select(id, memories, direct);
+        for (int i = eligible.length() - 1; i >= 0; i--) {
+            JSONObject item = eligible.optJSONObject(i);
+            if (item != null && !MemoryIndex.visible(item, false, direct)) continue;
             if (item == null || expired(item, now)) continue;
             String text = DiaryMemory.excerpt(ChatApi.string(item, "text"), 300);
             if (text.isEmpty()) continue;
