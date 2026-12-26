@@ -158,6 +158,9 @@ final class PlotWidgets {
             android.util.DisplayMetrics dm=owner.getResources().getDisplayMetrics();
             int width=Math.min(dp(620),dm.widthPixels);
             int height=Math.min(dp(850),Math.round(dm.heightPixels*.92f));
+            // The themed dialog has 12dp insets on each side. Android's
+            // wrapping custom panel otherwise moves the footer with each filter.
+            root.setMinimumHeight(Math.max(0,height-dp(24)));
             boolean compact=height<dp(495) || dm.scaledDensity>dm.density*1.35f;
             boolean wide=board && width>=dp(550) && dm.scaledDensity<=dm.density*1.15f;
             if (compact && controls.getParent()==root) {

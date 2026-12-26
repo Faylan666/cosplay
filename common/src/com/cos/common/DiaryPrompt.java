@@ -56,14 +56,29 @@ public final class DiaryPrompt {
             transcript = copy;
         }
         JSONObject material = new JSONObject().put("日记作者", author).put("对话片段", transcript);
+        // A whole batch can be witnessed without the author ever speaking.
+        // Resolve first-person pronouns by the speaker label, never by position.
+        boolean spoke = false, others = false, publicPlayer = false;
+        for (int i=0;i<transcript.length();i++) {
+            JSONObject line=transcript.getJSONObject(i);
+            String speaker = line.optString("发言者");
+            publicPlayer |= "群聊".equals(line.optString("范围"));
+            if ("我".equals(speaker)) spoke=true;
+            else if (!"玩家".equals(speaker) && !"旁白".equals(speaker)) others=true;
+        }
+        if (others || publicPlayer) material.put("发言归属", (spoke ? "只有发言者标为「我」的行是作者本人说的。"
+                : "本段作者没有发言，只是在场听到，不能写自己说过、答应过或做过这些事。")
+                + "其他行的「我」指该行发言者，记录其承诺时写出发言者的名字。");
         if (!day.isEmpty()) material.put("本篇剧情日期",day);
         String name = playerName.trim();
         if (!name.isEmpty()) material.put("玩家名字", name);
         String instructions = INSTRUCTIONS + "只在片段明确给出玩家性别时才可用对应代词。否则用玩家名字、你或省略主语，全文不用他、她、TA。姓名可以重复。";
+        if (publicPlayer) instructions += "群聊里玩家说的「你」不一定指日记作者。没点名且接收者不明时省去接收者，不写成自己收过、见过或参与过。只有与作者私聊时才可默认是在对作者说话。";
         instructions += "本篇剧情日期是片段发生的时间，已由应用单独显示。不要在正文里重复日期或推算天数，当日就是这一篇的日期。回忆只记作回忆，未到的日子只记作计划。";
         instructions += "发言者标为「我」的就是日记作者本人。原文若用作者姓名写自己的动作，改成第一人称「我」，不要照抄成第三人称。不要把其他人的动作改成自己的。";
         if (name.isEmpty()) instructions += "未填写玩家名字。提及发言者「玩家」时统一写成「你」，不要把发言者标签抄进日记。";
         if (style > 0 && style < STYLES.length) instructions += "文风：" + STYLES[style] + "，不补充事实。";
+        if (publicPlayer && !spoke) instructions += "你是这段群聊的旁听者。以听见别人交谈的视角写。群聊中未点名的赠送或交接只写送出了什么，省略接收者。";
         JSONArray messages = new JSONArray()
                 .put(new JSONObject().put("role", "system").put("content", instructions))
                 .put(new JSONObject().put("role", "user").put("content", material.toString()));

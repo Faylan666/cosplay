@@ -1845,7 +1845,7 @@ public class MainActivity extends Activity {
         if (manual) toast("正在写日记，可在日记菜单停止");
         new DiaryWriter(ui, request, jobs, manual, (job, reply, error, last) -> {
             if (request != diaryRequest || isFinishing() || isDestroyed()) return false;
-            finishDiary(request, id, job.name, job.batch.end, job.rounds, timestamp, reply, error);
+            finishDiary(request, id, job.batch.uid, job.batch.end, job.rounds, timestamp, reply, error);
             if (last) {
                 diaryRequest = null;
                 diaryTarget = null;
@@ -1854,18 +1854,27 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void finishDiary(ChatApi.Request request, String aid, String name, int total,
+    private void finishDiary(ChatApi.Request request, String aid, String uid, int total,
                              int capturedRounds, DiaryTimestamp timestamp, DiaryReply reply, Exception error) {
         if (diaryRequest != request || isFinishing() || isDestroyed()) return;
         boolean visible = aid.equals(archName());
+        List<Role> authors = visible ? cast : readCast(aid);
+        // A name can change or be reused while a batch is being generated.
+        // A removed author's private text must never be filed under a replacement.
+        Role author = null;
+        for (Role member : authors) if (member.uid.equals(uid)) {
+            if (author != null) return;
+            author = member;
+        }
+        if (author == null) return;
+        String name = author.name;
         if (error != null) {
             if (visible) toast(name + " 写日记失败：" + error.getMessage());
             return;
         }
         Diary diary = new Diary();
         diary.role = name;
-        List<Role> authors = visible ? cast : readCast(aid);
-        for (Role member : authors) if (name.equals(member.name)) diary.ownerId = member.uid;
+        diary.ownerId = author.uid;
         diary.date = timestamp.date;
         diary.time = timestamp.time;
         diary.content = reply.content;
@@ -1886,10 +1895,9 @@ public class MainActivity extends Activity {
         SharedPreferences.Editor edit = prefs.edit().putInt("diaryAnchor_" + aid + "_" + name, total);
         // A manual write also consumes the previous interval. Do not erase turns arriving in flight.
         if (capturedRounds > 0) {
-            List<Role> members = authors;
             JSONArray entries = new JSONArray();
-            for (Role member : members) {
-                if (name.equals(member.name)) member.sinceDiary = Math.max(0, member.sinceDiary - capturedRounds);
+            for (Role member : authors) {
+                if (member == author) member.sinceDiary = Math.max(0, member.sinceDiary - capturedRounds);
                 entries.put(member.toJson());
             }
             edit.putString("cast_" + aid, entries.toString());

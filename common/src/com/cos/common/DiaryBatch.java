@@ -7,12 +7,13 @@ import java.util.*;
 public final class DiaryBatch {
     public static final int MAX_MESSAGES = 20, MAX_CALLS = 5;
     public final int from, end;
-    public final String storyDay;
+    public final String storyDay, uid;
     public final JSONArray transcript = new JSONArray(), sources = new JSONArray();
 
     private DiaryBatch(List<JSONObject> rows, List<Integer> indices, String author, String uid, String day, int start)
             throws JSONException {
         this.from=start;
+        this.uid=uid;
         storyDay = day;
         end = indices.get(indices.size() - 1) + 1;
         // Keep separate source ranges across holes. No hidden content or digest enters this diary.

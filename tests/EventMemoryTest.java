@@ -62,6 +62,27 @@ public final class EventMemoryTest {
         EventMemory continued = EventMemory.scan(scope,4,Arrays.asList("a","b"),"",null,shared);
         check(continued.entries.size()==2 && shared.entries.size()==1, "incremental immutable replay");
         check(EventMemory.scan(scope,2,Arrays.asList("a","b"),"",null,continued).entries.isEmpty(),"no future facts after rewind");
+        List<JSONObject> mixed=new ArrayList<>();
+        mixed.add(user("约好在书店的东门见。"));
+        JSONObject code=user("只在海边使用的暗号是靛蓝风筝。");
+        SceneAccess.stamp(code,new JSONArray().put("a"),"a");
+        mixed.add(code);
+        mixed.add(user("我的密码也是暗号是不能记录的部分"));
+        mixed.add(user("我喝乌龙，不喜欢加糖。"));
+        List<String> bothMembers=Arrays.asList("a","b");
+        EventMemory start=EventMemory.scan(mixed,mixed.size(),bothMembers,"",null,null);
+        for (int i=0;i<1400;i++) mixed.add(secret);
+        mixed.add(user("更正，改到西门。"));
+        EventMemory resumed=EventMemory.scan(mixed,mixed.size(),bothMembers,"",null,start);
+        EventMemory clean=EventMemory.scan(mixed,mixed.size(),bothMembers,"",null,null);
+        check(resumed.prompt("约定的暗号").equals(clean.prompt("约定的暗号"))
+                && resumed.prompt("").contains("西门") && !resumed.prompt("").contains("东门"),
+                "a long private aside does not age or split public evidence on resume");
+        check(resumed.prompt("之前我说茶里不要加什么？").contains("乌龙"),"drink preference without identical bigrams");
+        EventMemory firstMember=EventMemory.scan(mixed,mixed.size(),Collections.singletonList("a"),"a",null,null);
+        check(firstMember.prompt("还记得暗号吗？").contains("靛蓝风筝") && !firstMember.prompt("聊天").contains("靛蓝风筝")
+                && !resumed.prompt("暗号是？").contains("靛蓝风筝") && !firstMember.prompt("暗号是？").contains("密码"),
+                "a private signal is retrieved on topic only, without credentials or audience expansion");
         List<JSONObject> edits = new ArrayList<>();
         edits.add(user("我们第一次见面在竹林。").put("eventNote","初遇在海边。"));
         edits.add(user("我们约定到游乐园。").put("eventOmit",true));

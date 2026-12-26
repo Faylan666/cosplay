@@ -73,7 +73,8 @@ final class PlotReplay {
         scroll=ui.scroll(content);
         box.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         refresh();
-        dialog=ui.dialogs.create().setView(box).setNegativeButton("返回",null).show();
+        ui.button(box,"返回剧情簿",false,() -> dialog.dismiss());
+        dialog=ui.dialogs.create().setView(box).show();
         ui.fitSheet(dialog,box,controls,content,false);
     }
 

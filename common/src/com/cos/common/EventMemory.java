@@ -12,17 +12,19 @@ public final class EventMemory {
     private static final int CAP = 768;
     private static final Pattern FIRST = Pattern.compile("初遇|初见|初次见面|第一次(?:见面|见到|遇见|相遇|认识)|第一次和.{0,8}见面");
     private static final Pattern PLAN = Pattern.compile("约好|约定|答应|说定|承诺|说好|见面地点|碰头地点");
+    private static final Pattern SIGNAL = Pattern.compile("暗号(?:就|改|换|定|仍|原来)?(?:是|为|成|叫|用|[：:])");
     private static final Pattern BOND = Pattern.compile("我爱你|不爱你|表白|告白|在一起了|分手|复合|和好|原谅|订婚|结婚|喜欢你|爱上|不再信任");
     private static final Pattern CLASH = Pattern.compile("吵架|大吵|争吵|决裂|冷战|闹翻|绝交|背叛|失约");
     private static final Pattern REVISION = Pattern.compile("更正|纠正|说错|记错|改为|改成|改到|取消|作废|不再");
     private static final Pattern UNCERTAIN = Pattern.compile("[?？]|假如|如果|要是|假设|开玩笑|也许|可能|据说|听说|你说|他说|她说|[“”「」\"]|吗[。！! ]*$");
     private static final Pattern HINT = Pattern.compile("生日|叫我|我叫|名字|喜欢|讨厌|我爱|我不|过敏|忌口|我习惯|我害怕|一起去过");
     static final class Event {
-        final int at;
+        final int at, position;
         final String type, raw, text, day, channel;
         final boolean corrected, omitted;
-        Event(int at, String type, String raw, String day, JSONObject row) {
+        Event(int at, int position, String type, String raw, String day, JSONObject row) {
             this.at = at;
+            this.position = position;
             this.raw = raw;
             this.type = type;
             this.day = day;
@@ -40,7 +42,7 @@ public final class EventMemory {
     final Map<Integer,Integer> superseded = new HashMap<>();
     private final Map<String,Event> latest = new HashMap<>();
     private final String scope;
-    private final int end;
+    private final int end, visibleCount;
     private final String prepared;
     private final StoryDay.Cursor checkpoint;
 
@@ -50,6 +52,7 @@ public final class EventMemory {
 
     private static String classify(String s) {
         if (s.isEmpty() || UNCERTAIN.matcher(s).find() || MemoryRules.sensitive(s)) return "";
+        if (SIGNAL.matcher(s).find()) return "暗号";
         if (FIRST.matcher(s).find()) return "初遇";
         if (PLAN.matcher(s).find()) return "约定";
         if (CLASH.matcher(s).find()) return "冲突";
@@ -66,6 +69,7 @@ public final class EventMemory {
         StoryDay.Clock clock = new StoryDay.Clock(rows, viewers, direct, timeline);
         boolean resume = prior != null && scope.equals(prior.scope) && prior.end <= end;
         int start = resume ? prior.end : 0;
+        int count = resume ? prior.visibleCount : 0;
         if (resume) {
             entries.addAll(prior.entries);
             latest.putAll(prior.latest);
@@ -77,17 +81,20 @@ public final class EventMemory {
             JSONObject row = rows.get(i);
             String day = clock.row(i);
             if (viewers != null && !SceneAccess.visible(row, viewers, direct)) continue;
+            // Only visible turns can separate a proposal from its correction.
+            // Keep the raw index separately for trace links and source edits.
+            int position=count++;
             String raw = StoryBook.player(row);
             if (raw.isEmpty() || raw.length() > 4096) continue;
             String type = classify(raw);
             Event plan = latest.get("约定");
-            boolean followup = type.isEmpty() && plan != null && i - plan.at <= 3
+            boolean followup = type.isEmpty() && plan != null && position - plan.position <= 3
                     && plan.channel.equals(SceneAccess.channel(row)) && raw.length() <= 120
                     && REVISION.matcher(raw).find() && !UNCERTAIN.matcher(raw).find()
                     && !MemoryRules.sensitive(raw) && raw.matches(".*(?:改到|改在|改为|改成|取消).*(?:门|站|点|日|号|见|约定).*");
             if (followup) type = "约定";
             if (type.isEmpty()) continue;
-            Event event = new Event(i, type, DiaryMemory.excerpt(raw, 220), day, row);
+            Event event = new Event(i, position, type, DiaryMemory.excerpt(raw, 220), day, row);
             if (!event.omitted) {
                 Event old = latest.get(type);
                 if (old != null && (followup || replaces(old, event))) superseded.put(old.at, i);
@@ -97,6 +104,7 @@ public final class EventMemory {
             if (entries.size() >= CAP + 128) compact();
         }
         if (entries.size() > CAP) compact();
+        visibleCount=count;
         checkpoint = clock.cursor().checkpoint();
         JSONObject last = end == 0 ? null : rows.get(end-1);
         String query = last != null && (viewers == null || SceneAccess.visible(last,viewers,direct))
@@ -141,6 +149,7 @@ public final class EventMemory {
     boolean active(Event e) { return !e.omitted && !superseded.containsKey(e.at); }
 
     List<Event> select(String query) {
+        boolean signals = query.contains("暗号") || query.contains("密语");
         String topic = FIRST.matcher(query).find() ? "初遇" : PLAN.matcher(query).find() ? "约定"
                 : CLASH.matcher(query).find() ? "冲突" : BOND.matcher(query).find() ? "关系变化" : "";
         int topics = MemoryRules.topics(query);
@@ -150,13 +159,15 @@ public final class EventMemory {
         for (int i = entries.size()-1; i >= 0; i--) {
             Event e = entries.get(i);
             if (!active(e)) continue;
-            int score = e.type.equals(topic) ? 100 : 0;
+            // Keep code words out of unrelated requests even within the same view.
+            if ("暗号".equals(e.type) && !signals) continue;
+            int score = e.type.equals(topic) || "暗号".equals(e.type) ? 100 : 0;
             if ((topics & MemoryRules.topics(e.text)) != 0) score += 12;
             int hits = 0;
             for (String term : terms) if (e.text.contains(term) && ++hits == 8) break;
             score += hits * 3;
             if (!e.important() && score == 0) continue;
-            score += e.important() ? 6 : -Math.min(10, (end-e.at)/100);
+            score += e.important() ? 6 : -Math.min(10, (visibleCount-e.position)/100);
             if (e.corrected) score += 4;
             if (score <= 0) continue;
             if (!scores.containsKey(score)) scores.put(score, new ArrayList<>());
@@ -177,7 +188,7 @@ public final class EventMemory {
         List<Event> group = null;
         for (Event e : entries) {
             if (!active(e)) continue;
-            if (group == null || e.at - group.get(0).at >= 100 || !group.get(0).day.equals(e.day)) {
+            if (group == null || e.position - group.get(0).position >= 100 || !group.get(0).day.equals(e.day)) {
                 group = new ArrayList<>();
                 result.add(group);
             }

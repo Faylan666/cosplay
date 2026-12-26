@@ -308,6 +308,37 @@ public final class PlotJournalTest {
         System.out.println("PASS temporary scenes revert, overlap, midnight, rewind, unknown hours and clock distance");
     }
 
+    private void focused() throws Exception {
+        Draft key=draft(ITEM,"放在衣兜里");
+        key.subject="黄铜钥匙"; key.holder="uid_a";
+        add(key,true);
+        Draft film=draft(ITEM,"刚交给南星");
+        film.subject="备用底片"; film.holder="uid_b";
+        add(film,true);
+        String named=ask("","现在谁拿着底片？");
+        has(named,"备用底片","南星");
+        excludes(named,"钥匙","阿岚");
+        has(ask("","谁拿着钥匙和底片？"),"备用底片","黄铜钥匙");
+        has(ask("","谁拿着哪些物品？"),"备用底片","黄铜钥匙");
+        Draft appointment=draft(PROMISE,"首次约见时玩家迟到了");
+        appointment.subject="交接"; appointment.state="已失约";
+        appointment.due=PlotTime.parse("2028-02-28","19:00");
+        add(appointment,true);
+        appointment.addressed(PERSON,Collections.singleton("uid_a"));
+        appointment.state="已取消"; appointment.text="天台的私约取消";
+        add(appointment,false);
+        appointment.addressed(ROOM,party);
+        appointment.due=PlotTime.parse("2028-02-29","11:00");
+        appointment.state="已兑现"; appointment.text="在书店完成补约";
+        add(appointment,false);
+        String recap=ask("","能回顾一下交接约定吗？");
+        has(recap,"已失约","已兑现","在书店完成补约","2028-02-28");
+        excludes(recap,"天台","已取消");
+        excludes(ask("","交接完成了吗？"),"天台","已取消","已失约");
+        has(ask("uid_a","回顾失约和补约"),"天台","已取消","已兑现");
+        System.out.println("PASS specific item questions and witnessed prior outcomes");
+    }
+
     private static void suggestions() throws Exception {
         PlotTime now=PlotTime.parse("2028-02-28","23:50");
         check(now.later(30).label().equals("2028-02-29 00:20"),"clock rollover");
@@ -324,6 +355,7 @@ public final class PlotJournalTest {
         new PlotJournalTest(true).mystery();
         new PlotJournalTest(false).world();
         new PlotJournalTest(true).transfer();
+        new PlotJournalTest(true).focused();
         new PlotJournalTest(true).conditional();
         new PlotJournalTest(false).limitedWindow();
         new PlotJournalTest(true).calendarScopes();

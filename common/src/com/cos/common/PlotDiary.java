@@ -60,6 +60,10 @@ public final class PlotDiary {
             loaded=true;
         }
         if (current==null) throw new JSONException("剧情簿已关闭");
+        // A single entry may cover a whole sequence, e.g. a missed appointment
+        // and its successful rescheduling. Verify every link but only require
+        // the final visible version of each track to be among the sources.
+        Set<String> tracks=new HashSet<>(), upToDate=new HashSet<>();
         for (int i=0;i<refs.length();i++) {
             JSONObject ref=refs.getJSONObject(i);
             if (!ref.has(LINKS)) continue;
@@ -68,12 +72,16 @@ public final class PlotDiary {
                 JSONObject link=links.getJSONObject(j);
                 Entry e=current.known(link.getString("id"));
                 if (e==null || !e.digest().equals(link.getString("digest"))
-                        || e.at>=ref.getInt("end")
-                        || recall && current.latest(e.track)!=e)
+                        || e.at>=ref.getInt("end"))
                     throw new JSONException("剧情来源已变化");
+                if (recall) {
+                    tracks.add(e.track);
+                    if (current.latest(e.track)==e) upToDate.add(e.track);
+                }
                 result.put(current.diaryLine(e));
             }
         }
+        if (!upToDate.containsAll(tracks)) throw new JSONException("剧情已有新进展");
         return result;
     }
 

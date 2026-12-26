@@ -39,7 +39,14 @@ public class ArchiveSetTest {
             messages.put(line);
         }
         String original=store.stage(messages,n->{});
+        PlotJournal.Draft d=new PlotJournal.Draft();
+        d.kind=PlotJournal.CLUE;
+        d.text="plot-private-fixture";
+        if (group) d.addressed(PlotJournal.PERSON,Collections.singleton("a"));
+        List<JSONObject> first=Collections.singletonList(messages.getJSONObject(0));
+        String plots=new PlotJournal("",group).append(d.source(first,0),"",first);
         prefs.edit().clear().putString(key,list.toString()).putString("key","sample-not-for-backup")
+                .putString(PlotStore.key("one"),plots).putBoolean(PlotTrail.key("one"),true)
                 .putString("cast_one",cast).putString("memories_one",memories)
                 .putString("diary_one",new JSONArray().put(diary).toString())
                 .putString(prefix+"one",original).putString(prefix+"two","[]").commit();
@@ -47,6 +54,7 @@ public class ArchiveSetTest {
         EncryptedArchive written = set.export(out,password,list,n->{});
         byte[] data=out.toByteArray();
         assertFalse(new String(data,StandardCharsets.ISO_8859_1).contains("private-sample"));
+        assertFalse(new String(data,StandardCharsets.ISO_8859_1).contains("plot-private-fixture"));
         set.verify(input(data),written,list.length(),n->{});
         ArchiveSet.Preview checked=set.inspect(input(data),password,n->{});
         assertEquals(2,checked.count);
@@ -81,6 +89,11 @@ public class ArchiveSetTest {
         assertEquals(size,store.count(copy));
         assertEquals(0,store.count(updated.getJSONObject(3).getString("id")));
         assertEquals(memories,prefs.getString("memories_"+copy,""));
+        assertEquals(plots,PlotStore.raw(prefs,copy));
+        assertFalse(PlotStore.enabled(prefs,copy));
+        assertFalse(prefs.getBoolean(PlotTrail.key(copy),false));
+        assertTrue(PlotStore.enabled(prefs,"one"));
+        assertTrue(prefs.getBoolean(PlotTrail.key("one"),false));
         assertEquals(diary.toString(),new JSONArray(prefs.getString("diary_"+copy,"")).get(0).toString());
         if(group) assertEquals(cast,prefs.getString("cast_"+copy,""));
         assertEquals("sample-not-for-backup",prefs.getString("key",""));

@@ -276,6 +276,44 @@ public class PlotIntegrationTest {
         for (String old:new String[]{d.subject,d.text,"12:30"}) assertFalse(sent.contains(old));
     }
 
+    @Test public void diaryTracksLastVisibleUpdatePerStoryAndStillChecksEverySource() throws Exception {
+        launch(true,false);
+        Draft clue=new Draft().addressed(ROOM,Arrays.asList("a-1","b-2"));
+        clue.text="第一次看见石碑";
+        Entry first=add(clue,"");
+        say("看到了。","");
+        clue.text="石碑的字已经认清";
+        add(clue,first.id);
+        Draft arc=new Draft().addressed(PERSON,Collections.singleton("b-2"));
+        arc.kind=ARC;
+        arc.subject="寻找向导";
+        arc.text="才刚开始找人";
+        Entry thread=add(arc,"");
+        say("继续往前走。","");
+        DiaryBatch batch=DiaryBatch.plan(rows,0,2,20,"风铃","b-2",1).get(0);
+        String sent=call("buildDiaryBody",cast.get(1),0,batch).toString();
+        assertTrue(sent.contains(first.text));
+        assertTrue(sent.contains(clue.text));
+        assertTrue(sent.contains(arc.text));
+        assertTrue(new PlotDiary(prefs,"home",rows,"b-2").recall(batch.sources));
+        JSONArray partial=new JSONArray(batch.sources.toString());
+        partial.getJSONObject(0).getJSONArray("plotLinks").getJSONObject(0).put("digest","invalid");
+        assertFalse(new PlotDiary(prefs,"home",rows,"b-2").recall(partial));
+        clue.addressed(PERSON,Collections.singleton("a-1"));
+        clue.text="独自发现的第三行";
+        add(clue,first.id);
+        assertTrue(new PlotDiary(prefs,"home",rows,"b-2").recall(batch.sources));
+        arc.state="已完结";
+        arc.text="已经找到了向导";
+        add(arc,thread.id);
+        PlotDiary current=new PlotDiary(prefs,"home",rows,"b-2");
+        assertFalse(current.recall(batch.sources));
+        JSONArray original=current.resolve(batch.sources,false);
+        assertEquals(3,original.length());
+        assertFalse(original.toString().contains(arc.text));
+        assertFalse(original.toString().contains(clue.text));
+    }
+
     @Test public void personalDiaryAcrossHolesNoLeakThroughPublicQuotes() throws Exception {
         launch(true,false);
         say("早上好。","");
@@ -497,6 +535,39 @@ public class PlotIntegrationTest {
         assertFalse(call("buildSpeakerBody",cast.get(0),cast).toString().contains("漂流瓶"));
         say("你答应过什么？","");
         assertFalse(call("buildStageBody",cast).toString().contains("漂流瓶"));
+    }
+
+    @Test public void restoredCopyFinishesItsOwnArcWithoutChangingTheOriginal() throws Exception {
+        launch(false,false);
+        Draft repair=new Draft();
+        repair.kind=ARC;
+        repair.subject="修补白鸥号";
+        repair.text="还在寻找木料";
+        Entry start=add(repair,"");
+        say("准备去找材料。","");
+        JSONObject copy=ArchiveBackup.capture("cos",new JSONObject().put("name","林舟"),prefs,"home");
+        copy.put("messages",new JSONArray(rows));
+        call("restoreArchiveBackup",copy,"修船副本",false);
+        int active=(Integer)field("activeSlot");
+        assertEquals(1,active);
+        String id=(String)call("slotId",active);
+        rows=(PagedChat)field("history");
+        say("这艘船修完了吗？还有哪些任务？","");
+        assertFalse(call("buildChatBody",active).toString().contains("还在寻找木料"));
+        repair.state="已完结";
+        repair.text="裂缝修补完毕，已经通过检查";
+        String updated=new PlotJournal(PlotStore.raw(prefs,id),false).append(repair,start.id,rows);
+        prefs.edit().putBoolean(PlotStore.off(id),false).putString(PlotStore.key(id),updated).commit();
+        String answer=call("buildChatBody",active).toString();
+        assertTrue(answer.contains("已完结"));
+        assertTrue(answer.contains(repair.text));
+        assertFalse(answer.contains("还在寻找木料"));
+        call("switchSlot",0);
+        rows=(PagedChat)field("history");
+        say("修补白鸥号的进展怎么样？","");
+        String original=call("buildChatBody",field("activeSlot")).toString();
+        assertTrue(original.contains("还在寻找木料"));
+        assertFalse(original.contains(repair.text));
     }
 
     @Test public void forkRoundTripAndDisabledOnImport() throws Exception {

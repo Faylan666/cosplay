@@ -55,6 +55,51 @@ public class DiaryScopeTest {
         return (String)method.invoke(app,role);
     }
 
+    @Test public void delayedDiaryTracksItsAuthorAcrossNameReuse() throws Exception {
+        List<JSONObject> rows=Collections.singletonList(line("书店的秘密","a"));
+        Activity app=launch(true,rows,new JSONArray());
+        Field field=app.getClass().getDeclaredField("cast");
+        field.setAccessible(true);
+        List<?> cast=(List<?>)field.get(app);
+        Field name=cast.get(0).getClass().getDeclaredField("name");
+        name.setAccessible(true);
+        DiaryBatch batch=DiaryBatch.plan(rows,0,1,20,"林","a",1,new JSONArray()).get(0);
+        assertEquals("a",batch.uid);
+        assertEquals("与作者私聊",batch.transcript.getJSONObject(0).getString("范围"));
+        name.set(cast.get(0),"岚");
+        name.set(cast.get(1),"林");
+        Method finish=app.getClass().getDeclaredMethod("finishDiary",ChatApi.Request.class,
+                String.class,String.class,int.class,int.class,DiaryTimestamp.class,DiaryReply.class,Exception.class);
+        finish.setAccessible(true);
+        DiaryReply reply=DiaryReply.parse("我会保密。");
+        reply.sources=batch.sources;
+        finish.invoke(app,null,"test",batch.uid,1,1,DiaryTimestamp.now(),reply,null);
+        JSONArray saved=new JSONArray(prefs.getString("diary_test",""));
+        assertEquals(1,saved.length());
+        assertEquals("岚",saved.getJSONObject(0).getString("role"));
+        assertEquals("a",saved.getJSONObject(0).getString("ownerId"));
+        assertEquals(1,prefs.getInt("diaryAnchor_test_岚",-1));
+        assertFalse(prefs.contains("diaryAnchor_test_林"));
+        cast.remove(0);
+        finish.invoke(app,null,"test",batch.uid,2,1,DiaryTimestamp.now(),DiaryReply.parse("不可交给同名成员"),null);
+        assertEquals(saved.toString(),prefs.getString("diary_test",""));
+    }
+
+    @Test public void witnessIsNotTheSpeaker() throws Exception {
+        JSONObject other=new JSONObject().put("who","assistant").put("name","梅")
+                .put("speakerId","b").put("content","我答应转交信鸽。");
+        SceneAccess.stamp(other,new JSONArray().put("a").put("b"),"");
+        List<JSONObject> rows=Arrays.asList(line("我送了你一支钢笔。",""),other);
+        DiaryBatch batch=DiaryBatch.plan(rows,0,2,20,"林","a",1,new JSONArray()).get(0);
+        JSONObject body=DiaryPrompt.build("offline","林","",batch.transcript);
+        assertEquals("群聊",batch.transcript.getJSONObject(0).getString("范围"));
+        assertTrue(body.toString().contains("本段作者没有发言"));
+        assertTrue(body.toString().contains("接收者不明"));
+        assertTrue(body.toString().contains("旁听者"));
+        assertTrue(body.toString().contains("本句没有点名日记作者"));
+        assertFalse(body.toString().contains("speakerId"));
+    }
+
     @Test public void privatePinnedEntryDoesNotDisplacePublicDiary() throws Exception {
         JSONObject shared = line("一起爬山", "");
         SceneAccess.stamp(shared, new JSONArray().put("a").put("b"), "");
