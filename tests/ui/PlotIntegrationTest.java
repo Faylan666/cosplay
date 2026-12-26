@@ -414,6 +414,65 @@ public class PlotIntegrationTest {
         assertTrue(next.contains("2028-02-29"));
     }
 
+    private static String textOnScreen(View root) {
+        StringBuilder result=new StringBuilder();
+        if (root instanceof TextView) result.append(((TextView)root).getText()).append('\n');
+        if (root instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)root;
+            for (int i=0;i<group.getChildCount();i++) result.append(textOnScreen(group.getChildAt(i)));
+        }
+        return result.toString();
+    }
+
+    @Test public void recapFromOldChatRespectsReportsWithoutTurningRecallOn() throws Exception {
+        launch(true,true);
+        say("第一次见面是在岛上。","");
+        JSONObject promise=ReplyChoices.line("assistant","林舟","我答应过要修好码头。").put("speakerId","a-1");
+        SceneAccess.stamp(promise,new JSONArray().put("a-1").put("b-2"),"");
+        rows.add(promise);
+        say("私人暗号是蓝宝石。","a-1");
+        JSONObject secret=ReplyChoices.line("assistant","林舟","我给你保管竹简。").put("speakerId","a-1");
+        SceneAccess.stamp(secret,new JSONArray().put("a-1"),"a-1");
+        rows.add(secret);
+        Draft d=new Draft().addressed(PERSON,Collections.singleton("a-1"));
+        d.subject="不可外传";
+        d.text="绝密的灯影";
+        Entry e=add(d,"");
+        Draft relay=new Draft().addressed(PERSON,Collections.singleton("b-2"));
+        relay.text="像是来自东海";
+        relay.by="a-1"; relay.via=e.id; relay.mode=DOUBT;
+        add(relay,e.track);
+        Draft scene=new Draft().addressed(ROOM,Arrays.asList("a-1","b-2"));
+        scene.kind=SCENE;
+        scene.text="意外的烟火";
+        scene.due=PlotTime.parse("2029-03-01","");
+        add(scene,"");
+        call("showPlots",(Object)null);
+        AlertDialog board=dialog();
+        get(board,"前情提要").performClick();
+        String room=textOnScreen(dialog().getWindow().getDecorView());
+        assertTrue(room,room.contains("第一次见面是在岛上") && room.contains("修好码头"));
+        for (String hidden:new String[]{"竹简","蓝宝石","不可外传","灯影","东海","烟火"}) assertFalse(room,room.contains(hidden));
+        dialog().dismiss();
+        get(board,"玩家视角 · 全部记录  ▾").performClick();
+        choose(dialog(),3);
+        get(board,"前情提要").performClick();
+        String b=textOnScreen(dialog().getWindow().getDecorView());
+        assertTrue(b,b.contains("来自东海") && b.contains("尚未核实"));
+        for (String hidden:new String[]{"竹简","蓝宝石","不可外传","灯影","烟火"}) assertFalse(b,b.contains(hidden));
+        dialog().dismiss();
+        get(board,"风铃 · 私聊  ▾").performClick();
+        choose(dialog(),2);
+        get(board,"前情提要").performClick();
+        String a=textOnScreen(dialog().getWindow().getDecorView());
+        assertTrue(a,a.contains("竹简") && a.contains("灯影"));
+        assertFalse(a.contains("来自东海"));
+        assertFalse(a.contains("烟火"));
+        assertFalse(prefs.getBoolean(PlotTrail.key("home"),false));
+        assertFalse(prefs.getBoolean(EventMemory.key("home"),false));
+        assertEquals(4,rows.size());
+    }
+
     @Test public void replayOptInAndPerQuoteExclusion() throws Exception {
         launch(true,true);
         JSONObject quote=ReplyChoices.line("assistant","林舟","我答应把漂流瓶给你。").put("speakerId","a-1");

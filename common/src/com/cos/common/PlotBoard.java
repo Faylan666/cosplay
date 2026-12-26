@@ -231,7 +231,11 @@ final class PlotBoard {
                     () -> new PlotAdvance(host,this::dismiss).open());
             advance.setBackground(theme.tap(theme.pill(theme.card,12),12));
         }
-        ui.note(card,matches.size()+" 项记录    "+active+" 项跟进中    "+due+" 项到期");
+        LinearLayout stats=ui.row(card);
+        ui.stretch(ui.note(stats,matches.size()+" 项记录   "+active+" 跟进中   "+due+" 到期"));
+        TextView recap=ui.button(stats,"前情提要",false,() -> new PlotRecap(host,direct,view,now).open());
+        recap.setBackground(theme.tap(null,12));
+        recap.setPadding(ui.dp(3),0,ui.dp(3),0);
         if (player) {
             card.setOnClickListener(v -> { dismiss(); host.world.run(); });
             JSONObject state=host.story.current();
