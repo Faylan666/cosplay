@@ -1015,7 +1015,7 @@ public class MainActivity extends Activity {
         int end = generatingChoice ? ReplyChoices.player(history) + 1 : history.size();
         StoryBook book = chatStore.story(slotId(slotIndex));
         StoryDay.Moment moment = new StoryDay.Clock(history,null,"",book.dateTimeline()).moment(end);
-        String day = moment.day;
+        StoryBook.Turn story=book.turn(history,generatingChoice,"",moment,history,null,end,new ChatTuning(prefs).plotBudget());
         String mainName = slotName(slotIndex);
         JSONObject slot = slot(slotIndex);
         String persona = slot == null ? "" : slot.optString("persona", "");
@@ -1058,7 +1058,7 @@ public class MainActivity extends Activity {
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
             sysBuf.append(PlotStore.replay(prefs,slotId(slotIndex),history,null,"",end,book.dateTimeline(),historyWindow()));
-            sysBuf.append(book.turnContext(history,generatingChoice,"",moment,history,null,end,new ChatTuning(prefs).plotBudget()));
+            sysBuf.append(story.system);
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
@@ -1103,7 +1103,7 @@ public class MainActivity extends Activity {
             }
             msgs.put(m);
         }
-        if (end>0) msgs = StoryDay.focus(msgs,day,ChatApi.string(history.get(end-1),"content"));
+        if (end>0) msgs = story.focus(msgs,ChatApi.string(history.get(end-1),"content"));
         body.put("messages", msgs);
         return new ChatTuning(prefs).configure(body);
     }

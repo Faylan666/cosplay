@@ -187,6 +187,67 @@ public class PlotIntegrationTest {
         assertFalse(publicRequest.contains("风暴计划"));
     }
 
+    private static String last(JSONObject body) throws Exception {
+        JSONArray array=body.getJSONArray("messages");
+        return array.getJSONObject(array.length()-1).getString("content");
+    }
+
+    @Test public void timeAndHolderQuestionsGetTheLatestVisibleEvidenceOnly() throws Exception {
+        launch(true,false);
+        Draft key=new Draft().addressed(ROOM,Arrays.asList("a-1","b-2"));
+        key.kind=ITEM;
+        key.subject="铜钥匙";
+        key.text="我捡到铜钥匙。";
+        Entry origin=add(key,"");
+        Draft d=new Draft().addressed(ROOM,key.to);
+        d.kind=PROMISE;
+        d.subject="交底片";
+        d.due=PlotTime.parse("2028-02-28","23:55");
+        d.text="报社楼下交换底片";
+        add(d,"");
+        String question="谁记得钥匙在谁那里？还有多久？";
+        JSONObject source=say(question,"");
+        String shared=last((JSONObject)call("buildStageBody",cast));
+        assertTrue(shared,shared.contains("玩家本人") && shared.contains("25分钟") && shared.contains("23:30"));
+        assertFalse(shared.contains("群里还没提过"));
+        assertEquals(question,source.getString("content"));
+        key.addressed(PERSON,Collections.singleton("a-1"));
+        key.holder="a-1";
+        key.text="移交给林舟";
+        add(key,origin.id);
+        say("【2028年2月28日 23:42】你知道钥匙在谁那里吗？现在几点了？","a-1");
+        String a=last((JSONObject)call("buildSpeakerBody",cast.get(0),cast));
+        assertTrue(a,a.contains("本轮发言人自己") && a.contains("23:42"));
+        say("你知道钥匙在谁那里吗？现在几点了？","b-2");
+        String other=call("buildSpeakerBody",cast.get(1),cast).toString();
+        assertFalse(other.contains("移交给林舟"));
+        assertFalse(other.contains("23:42"));
+        assertTrue(other,other.contains("玩家本人") && other.contains("23:30"));
+        say("大家还记得谁拿了铜钥匙吗？","");
+        String room=last((JSONObject)call("buildStageBody",cast));
+        assertFalse(room.contains("由林舟持有"));
+        assertTrue(room.contains("玩家本人"));
+        say("早。","");
+        assertFalse(last((JSONObject)call("buildStageBody",cast)).contains("本轮核对资料"));
+    }
+
+    @Test public void originalAndCurrentDisplayNamesStayWithTheSameSpeaker() throws Exception {
+        launch(true,false);
+        say("谁来帮我买东西？","");
+        JSONObject quote=ReplyChoices.line("assistant","旧名字","我来买面包。").put("speakerId","a-1");
+        SceneAccess.stamp(quote,new JSONArray().put("a-1").put("b-2"),"");
+        rows.add(quote);
+        JSONObject retired=ReplyChoices.line("assistant","林舟","我去买牛奶。").put("speakerId","removed");
+        SceneAccess.stamp(retired,new JSONArray().put("a-1").put("b-2"),"");
+        rows.add(retired);
+        say("刚刚是谁说的？","");
+        String text=call("buildStageBody",cast).toString();
+        assertTrue(text,text.contains("林舟（当时署名旧名字）"));
+        assertTrue(text,text.contains("已移出的成员（当时署名林舟）"));
+        assertFalse(text.contains("removed"));
+        assertEquals("旧名字",quote.getString("name"));
+    }
+
     @Test public void newRecipientsDoNotInheritPrivateFields() throws Exception {
         launch(true,false);
         say("我来处理。","a-1");
@@ -324,9 +385,9 @@ public class PlotIntegrationTest {
         assertEquals(prefs.getString("plots_home",""),prefs.getString("plots_new",""));
         StoryBook restored=new StoryBook(prefs,"new");
         StoryDay.Moment day=new StoryDay.Clock(rows,null,"",null).moment(rows.size());
-        assertFalse(restored.turnContext(rows,false,"",day,rows,null,2,900).contains(d.text));
+        assertFalse(restored.turn(rows,false,"",day,rows,null,2,900).system.contains(d.text));
         prefs.edit().putBoolean(PlotStore.off("new"),false).commit();
-        assertTrue(restored.turnContext(rows,false,"",day,rows,null,2,900).contains(d.text));
+        assertTrue(restored.turn(rows,false,"",day,rows,null,2,900).system.contains(d.text));
         assertEquals(before,copy.toString());
         try {
             ArchiveBackup.validate(copy.put("plots","{\"version\":100}"),"cos");

@@ -329,6 +329,17 @@ public final class StoryDay {
                 +"只(?:要|说|回答|回复|告诉我|给出)(?:当前|今天的?|剧情)?(?:日期|第几天)[。！.! ]*");
     }
 
+    private static final Pattern CLOCK_QUESTION=Pattern.compile(
+            "现在几点|现在是几点|几点了|此刻几点|当前时刻|现在的时间|现在的表|钟表|还有多久|时分|现在呢|当前时间|现在什么时间|来得及"
+            +"|(?:现在|当前|今天|此刻).{0,12}(?:几点|时刻|时间|几分|多晚)|过了多久|还要多久|过去多久|迟到了吗");
+
+    static String clockReminder(Moment moment,String question) {
+        if (moment.time.isEmpty() || !CLOCK_QUESTION.matcher(DiaryMemory.excerpt(question,500)).find()) return "";
+        String time=moment.displayTime();
+        return "\n【当前钟表】"+(minutes(moment.time)<0?"只知"+time+"，具体钟点不明，不要编造。":
+                "此刻已是"+time+"。按这个时分作答，前文的报时只代表过去，不能沿用。");
+    }
+
     public static JSONArray focus(JSONArray messages, String day, String question) throws JSONException {
         if (day.isEmpty() || messages.length()<2) return messages;
         boolean exact=dateOnly(question);

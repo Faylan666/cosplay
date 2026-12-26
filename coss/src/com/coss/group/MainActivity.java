@@ -1953,12 +1953,12 @@ public class MainActivity extends Activity {
         int end = visible.size();
         StoryBook book = chatStore.story(archName());
         StoryDay.Moment moment = new StoryDay.Clock(log,chatViewers(),direct,book.dateTimeline()).moment(until);
-        String day = moment.day;
+        StoryBook.Turn story=book.turn(visible,generatingChoice,direct,moment,log,chatViewers(),until,new ChatTuning(prefs).plotBudget());
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
                 + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), historyWindow(),
                     prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(archName()), false))
                 + PlotStore.replay(prefs,archName(),log,chatViewers(),direct,until,book.dateTimeline(),historyWindow())
-                + book.turnContext(visible,generatingChoice,direct,moment,log,chatViewers(),until,new ChatTuning(prefs).plotBudget())
+                + story.system
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
         final int sanLevel = sanitizeLevel();
@@ -1989,15 +1989,23 @@ public class MainActivity extends Activity {
             if (isUser) {
                 m.put("role", "user");
                 if (i == end - 1) body = StoryDay.forChat(body);
-                String reminder = i == end - 1 ? ChatPerspective.knowledgeReminder(body, !direct.isEmpty()) : "";
+                String reminder = i == end - 1 && !story.hasFacts()
+                        ? ChatPerspective.knowledgeReminder(body, !direct.isEmpty()) : "";
                 m.put("content", channel + ChatPerspective.PLAYER_PREFIX + body + reminder);
             } else {
                 m.put("role", "assistant");
-                m.put("content", channel + (TextUtils.isEmpty(nm) ? "旁白" : nm) + "：" + body);
+                String label=TextUtils.isEmpty(nm)?"旁白":nm;
+                String uid=ChatApi.string(o,"speakerId");
+                if (!uid.isEmpty()) {
+                    Role known=roleById(uid);
+                    if (known==null) label="已移出的成员（当时署名"+nm+"）";
+                    else if (!known.name.equals(nm)) label=known.name+"（当时署名"+nm+"）";
+                }
+                m.put("content", channel + label + "：" + body);
             }
             msgs.put(m);
         }
-        return end==0 ? msgs : StoryDay.focus(msgs,day,ChatApi.string(visible.get(end-1),"content"));
+        return end==0 ? msgs : story.focus(msgs,ChatApi.string(visible.get(end-1),"content"));
     }
 
     private int sanitizeLevel() {

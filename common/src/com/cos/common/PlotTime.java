@@ -76,6 +76,13 @@ final class PlotTime implements Comparable<PlotTime> {
         return minute < now.minute ? PAST : minute == now.minute ? DUE : FUTURE;
     }
 
+    String until(PlotTime now) {
+        if (!day.equals(now.day) || minute<0 || now.minute<0 || minute<=now.minute) return "";
+        int difference=minute-now.minute;
+        return "距离约定还剩"+(difference>=60?difference/60+"小时":"")
+                +(difference%60==0?"":difference%60+"分钟");
+    }
+
     boolean reached(PlotTime now) {
         String status = status(now);
         return TODAY.equals(status) || DUE.equals(status) || PAST.equals(status);
