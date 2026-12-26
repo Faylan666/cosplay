@@ -238,6 +238,8 @@ public final class ChatStore {
                 boolean changed = false;
                 for (int i = 0; i < entries.length(); i++) {
                     JSONObject diary = entries.getJSONObject(i);
+                    if (PlotDiary.linked(diary.optJSONArray("sources")))
+                        diary.put("memoryMode",DiaryMemory.EXCLUDED);
                     if (diary.remove("sources") != null) changed = true;
                 }
                 if (changed) edit.putString(key, entries.toString());

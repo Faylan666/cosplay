@@ -18,6 +18,8 @@ public final class ChatTuning {
         temperature=Math.max(0,Math.min(200,prefs.getInt("chatTemp",80)))/100.0;
     }
 
+    public int plotBudget() { return Math.max(320,Math.min(1600,budget/8)); }
+
     public int window() {
         return new int[]{12,24,96,Math.min(192,Math.max(12,budget/128))}[mode];
     }

@@ -11,6 +11,8 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
     private final SharedPreferences prefs;
     private final PagedChat rows;
     private final Runnable refresh;
+    private final LinearLayout rail;
+    private final TextView plots;
     private String archive;
     private int request;
 
@@ -27,7 +29,34 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         setOnClickListener(v -> editor.run());
         setOnLongClickListener(v -> { toggle(); return true; });
         setVisibility(GONE);
-        root.addView(this,LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
+        setMaxLines(2);
+        setEllipsize(android.text.TextUtils.TruncateAt.END);
+        setMinHeight(6*pad);
+        setGravity(android.view.Gravity.CENTER_VERTICAL);
+        rail=new LinearLayout(getContext());
+        rail.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        rail.addView(this,new LinearLayout.LayoutParams(0,-2,1f));
+        plots=new TextView(getContext());
+        plots.setTextSize(13);
+        plots.setGravity(android.view.Gravity.CENTER);
+        plots.setVisibility(GONE);
+        rail.addView(plots);
+        root.addView(rail,LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    public void journal(GlassTheme theme,Runnable open) {
+        plots.setTextColor(theme.accent);
+        plots.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        plots.setMinHeight(theme.dp(44));
+        plots.setPadding(theme.dp(12),0,theme.dp(12),0);
+        plots.setCompoundDrawablesRelative(new NavIcon("剧情簿",theme.accent,theme.dp(17)),null,null,null);
+        plots.setCompoundDrawablePadding(theme.dp(5));
+        plots.setText("剧情簿");
+        plots.setBackground(theme.tap(new android.graphics.drawable.InsetDrawable(
+                theme.pill(theme.field,16),0,theme.dp(6),0,theme.dp(6)),16));
+        ((LinearLayout.LayoutParams)plots.getLayoutParams()).rightMargin=theme.dp(12);
+        plots.setVisibility(VISIBLE);
+        plots.setOnClickListener(v -> open.run());
     }
 
     @Override protected void onAttachedToWindow() {
@@ -40,7 +69,7 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         super.onDetachedFromWindow();
     }
     @Override public void onSharedPreferenceChanged(SharedPreferences p,String key) {
-        if (("timeline_"+archive).equals(key)) refresh.run();
+        if (("timeline_"+archive).equals(key) || PlotStore.key(archive).equals(key) || PlotStore.off(archive).equals(key)) refresh.run();
     }
     public String option() {
         return (prefs.getBoolean(ENABLED,true)?"隐藏":"显示")+"顶部剧情时钟";
@@ -53,13 +82,23 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
     public void update(String id, List<String> viewers) {
         int ticket=++request;
         archive=id;
-        setVisibility(GONE);
-        if (!prefs.getBoolean(ENABLED,true)) return;
+        if (!prefs.getBoolean(ENABLED,true)) {
+            setVisibility(GONE);
+            rail.setVisibility(GONE);
+            return;
+        }
+        // Clear old details before a cold load or a change of audience.
+        rail.setVisibility(VISIBLE);
+        setVisibility(VISIBLE);
+        setText("正在读取剧情时间…");
+        plots.setText("剧情簿");
         StoryBook book=new StoryBook(prefs,id);
         StoryDay.Clock clock=new StoryDay.Clock(rows,viewers,"",book.timeline);
         StoryDay.Cursor live=clock.cursor();
-        if (!rows.paged() || rows.size()-live.end<=PagedChat.PAGE) {
-            show(clock.moment(rows.size()),book.current());
+        String raw=PlotStore.raw(prefs,id);
+        boolean cold=!raw.isEmpty() && PlotStore.enabled(prefs,id) && (rows.plots==null || !raw.equals(rows.plots.raw));
+        if (!rows.paged() || (!cold && rows.size()-live.end<=PagedChat.PAGE)) {
+            show(clock.moment(rows.size()),book.current(),viewers);
             return;
         }
         // Render and cast updates can fire together. Only start the latest cold read.
@@ -71,7 +110,9 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
     private void warm(int ticket, StoryDay.Clock clock, StoryBook book, List<String> viewers) {
         StoryDay.Cursor live=clock.cursor();
         StoryDay.Cursor delta=live.checkpoint();
+        String id=archive;
         rows.prepare(copy -> {
+            PlotStore.prepare(prefs,id,viewers!=null,copy);
             StoryDay.Clock worker=new StoryDay.Clock(copy,viewers,"",book.timeline);
             worker.resume(delta);
             worker.moment(copy.size());
@@ -79,11 +120,17 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         }, () -> {
             if (ticket!=request) return;
             live.publish(delta);
-            show(clock.moment(rows.size()),book.current());
-        }, () -> {});
+            show(clock.moment(rows.size()),book.current(),viewers);
+        }, () -> { if (ticket==request) setText("暂时无法读取剧情时间"); });
     }
 
-    private void show(StoryDay.Moment now,JSONObject state) {
+    private void show(StoryDay.Moment now,JSONObject state,List<String> viewers) {
+        PlotView view=PlotStore.view(prefs,archive,rows,viewers,"",rows.size(),now);
+        if (view!=null) {
+            view.apply(state);
+            int n=view.dueCount();
+            if (n>0) plots.setText("剧情簿 · "+n);
+        }
         StringBuilder label=new StringBuilder();
         for (String part : new String[]{now.day,now.displayTime(),state.optString("所在地点"),state.optString("环境与天气")}) {
             if (part.isEmpty()) continue;

@@ -52,7 +52,7 @@ final class StoryCalendar {
 
     private boolean verified(JSONObject d,List<JSONObject> visible,StoryDay.Clock clock,String day) {
         JSONArray refs=d.optJSONArray("sources");
-        if (refs==null || refs.length()==0) return false;
+        if (refs==null || refs.length()==0 || PlotDiary.linked(refs)) return false;
         try {
             if (DiarySource.resolve(visible,refs,d.optString("role"),true,d.optString("ownerId")).length()==0)
                 return false;

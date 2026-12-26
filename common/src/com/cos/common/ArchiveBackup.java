@@ -11,7 +11,7 @@ import org.json.JSONTokener;
 public final class ArchiveBackup {
     private static final String FORMAT = "cos-archive";
     private static final int VERSION = 1;
-    private static final String[] TEXT_FIELDS = {"world", "scene", "me_name", "me_persona", "memories", "timeline", "diaryStyles", "relation"};
+    private static final String[] TEXT_FIELDS = {"world", "scene", "me_name", "me_persona", "memories", "timeline", "diaryStyles", "relation", "plots"};
 
     private ArchiveBackup() {}
 
@@ -74,6 +74,11 @@ public final class ArchiveBackup {
             if ("diaryStyles".equals(key) || "relation".equals(key)) new JSONObject(raw);
             else validateEntries(new JSONArray(raw), key);
         }
+        String plots = file.optString("plots","");
+        if (!plots.isEmpty()) {
+            try { new PlotJournal(plots,"coss".equals(app)); }
+            catch (IllegalArgumentException problem) { throw new JSONException(problem.getMessage()); }
+        }
         if ("coss".equals(app)) {
             JSONArray roles = file.getJSONArray("roles");
             validateEntries(roles, "群成员");
@@ -100,6 +105,7 @@ public final class ArchiveBackup {
         edit.putString((group ? "log_" : "history_") + id, staged == null ? messages.toString() : staged)
                 .putString("diary_" + id, file.getJSONArray("diaries").toString());
         for (String field : TEXT_FIELDS) edit.putString(field + "_" + id, ChatApi.string(file, field));
+        if (!ChatApi.string(file,"plots").isEmpty()) edit.putBoolean(PlotStore.off(id),true);
         if (group) {
             JSONArray roles = file.getJSONArray("roles");
             JSONObject anchors = file.optJSONObject("anchors");

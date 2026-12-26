@@ -1,0 +1,250 @@
+package com.cos.common;
+
+import android.app.*;
+import android.content.*;
+import android.os.Looper;
+import android.view.*;
+import android.widget.*;
+import java.lang.reflect.*;
+import java.util.*;
+import org.json.*;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
+import static org.junit.Assert.*;
+import static com.cos.common.PlotJournal.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest=Config.NONE,sdk={23,34})
+public class PlotIntegrationTest {
+    private Activity app;
+    private SharedPreferences prefs;
+    private PagedChat rows;
+    private List<?> cast;
+    private boolean group;
+
+    private Object field(String name) throws Exception {
+        Field field=app.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(app);
+    }
+
+    private Object call(String name,Object... args) throws Exception {
+        for (Method m:app.getClass().getDeclaredMethods()) {
+            if (!m.getName().equals(name) || m.getParameterTypes().length!=args.length) continue;
+            try { m.setAccessible(true); return m.invoke(app,args); }
+            catch (IllegalArgumentException other) { /* overload */ }
+        }
+        throw new AssertionError(name);
+    }
+
+    private void launch(boolean group,boolean dark) throws Exception {
+        this.group=group;
+        prefs=RuntimeEnvironment.getApplication().getSharedPreferences(group?"coss":"cos",0);
+        prefs.edit().clear().putBoolean("darkMode",dark)
+                .putString(group?"archives":"slots","[{\"id\":\"home\",\"name\":\"林舟\",\"persona\":\"渡船人\"}]")
+                .putString("cast_home","[{\"name\":\"林舟\",\"uid\":\"a-1\"},{\"name\":\"风铃\",\"uid\":\"b-2\"}]")
+                .putString("timeline_home","[{\"dateFrom\":0,\"剧情日期\":\"2028-02-28\",\"剧情时间\":\"23:30\",\"环境与天气\":\"晴朗\"}]")
+                .putString(group?"log_home":"history_home","[]").commit();
+        app=group?Robolectric.buildActivity(com.coss.group.MainActivity.class).setup().get()
+                :Robolectric.buildActivity(com.cos.chat.MainActivity.class).setup().get();
+        if (group) cast=(List<?>)field("cast");
+        rows=(PagedChat)field(group?"log":"history");
+        rows.clear();
+    }
+
+    private JSONObject say(String text,String uid) throws Exception {
+        JSONObject row=ReplyChoices.line("user","",text);
+        if (group) SceneAccess.stamp(row,uid.isEmpty()?new JSONArray().put("a-1").put("b-2"):new JSONArray().put(uid),uid);
+        rows.add(row);
+        return row;
+    }
+
+    private PlotJournal book() throws Exception { return new PlotJournal(prefs.getString("plots_home",""),group); }
+
+    private Entry add(Draft d,String track) throws Exception {
+        prefs.edit().putString("plots_home",book().append(d,track,rows)).commit();
+        return new ArrayList<>(book().all()).get(book().size()-1);
+    }
+
+    private static AlertDialog dialog() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        return ShadowAlertDialog.getLatestAlertDialog();
+    }
+
+    private static View find(View v,String value) {
+        if (value.equals(v.getContentDescription()) || v instanceof TextView && (v.isClickable() || value.equals("风暴计划")) && value.contentEquals(((TextView)v).getText())) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)v;
+            for (int i=0;i<group.getChildCount();i++) {
+                View result=find(group.getChildAt(i),value);
+                if (result!=null) return result;
+            }
+        }
+        return null;
+    }
+
+    private static View get(AlertDialog d,String text) {
+        View result=find(d.getWindow().getDecorView(),text);
+        assertNotNull("missing "+text,result);
+        return result;
+    }
+
+    private static void choose(AlertDialog d,int index) {
+        ListView list=d.getListView();
+        list.performItemClick(list.getChildAt(index),index,index);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private static void confirm() {
+        dialog().getButton(-1).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void soloClockNewPromiseAndWorldChange() throws Exception {
+        launch(false,false);
+        say("约好明天在车站碰头。","");
+        call("refreshClock");
+        assertTrue(find(app.getWindow().getDecorView(),"剧情簿").performClick());
+        AlertDialog home=dialog();
+        get(home,"写下第一条约定").performClick();
+        AlertDialog entry=dialog();
+        ((EditText)get(entry,"本次进展")).setText("到北门参加读书会");
+        get(entry,"明天").performClick();
+        assertEquals("2028-02-29",((EditText)get(entry,"约定日期")).getText().toString());
+        ((EditText)get(entry,"具体时刻（可选）")).setText("00:30");
+        confirm();
+        assertEquals(0,book().size());
+        confirm();
+        assertEquals(1,book().size());
+        get(home,"＋ 新建").performClick();
+        choose(dialog(),4);
+        ((EditText)get(dialog(),"本次进展")).setText("跑道起雾");
+        get(dialog(),"明天").performClick();
+        confirm(); confirm();
+        assertEquals(2,book().size());
+        home.dismiss();
+        JSONObject past=(JSONObject)call("buildChatBody",0);
+        assertTrue(past.toString().contains("到北门参加读书会"));
+        assertFalse(past.toString().contains("跑道起雾"));
+        say("两小时后，现在天气如何？","");
+        call("refreshClock");
+        String clock=((StoryBar)field("storyBar")).getText().toString();
+        assertTrue(clock,clock.contains("跑道起雾"));
+        assertNotNull(find(app.getWindow().getDecorView(),"剧情簿 · 1"));
+        JSONObject later=(JSONObject)call("buildChatBody",0);
+        assertTrue(later.toString().contains("跑道起雾"));
+        assertFalse(later.toString().contains("晴朗"));
+        assertTrue(later.toString().contains("时间已过，结果未知"));
+        assertTrue(prefs.getString("timeline_home","").contains("晴朗"));
+    }
+
+    @Test public void groupPrivateMessageAndReportFromActualDialogs() throws Exception {
+        launch(true,true);
+        JSONObject line=say("木屋的暗号是薄荷汽水","a-1");
+        call("showPlots",line);
+        choose(dialog(),0);
+        assertNotNull(get(dialog(),"仅私聊 · 林舟  ▾"));
+        ((EditText)get(dialog(),"标题（可选）")).setText("风暴计划");
+        confirm(); confirm();
+        assertEquals(1,book().size());
+        assertTrue(find(app.getWindow().getDecorView(),"剧情簿").performClick());
+        AlertDialog board=dialog();
+        View title=get(board,"风暴计划");
+        ((View)title.getParent()).performClick();
+        get(dialog(),"转告 / 澄清").performClick();
+        choose(dialog(),1);
+        AlertDialog report=dialog();
+        EditText words=(EditText)get(report,"接收人听到的话");
+        assertEquals(0,words.length());
+        get(report,"传话人  ·  玩家  ▾").performClick();
+        choose(dialog(),1);
+        get(report,"选择知情范围  ▾").performClick();
+        choose(dialog(),1);
+        AlertDialog people=dialog();
+        assertEquals(1,people.getListView().getCount());
+        people.getListView().performItemClick(people.getListView().getChildAt(0),0,0);
+        confirm();
+        assertNotNull(get(report,"仅私聊 · 风铃  ▾"));
+        words.setText("好像是红茶");
+        report.getButton(-1).performClick();
+        confirm();
+        assertEquals(2,book().size());
+        board.dismiss();
+        say("你听说暗号了吗？","b-2");
+        String b=call("buildSpeakerBody",cast.get(1),cast).toString();
+        assertTrue(b,b.contains("好像是红茶"));
+        assertFalse(b.contains("薄荷汽水"));
+        assertFalse(b.contains("风暴计划"));
+        say("大家知道暗号吗？","");
+        String publicRequest=call("buildStageBody",cast).toString();
+        assertFalse(publicRequest.contains("红茶"));
+        assertFalse(publicRequest.contains("薄荷汽水"));
+        assertFalse(publicRequest.contains("风暴计划"));
+    }
+
+    @Test public void personalDiaryAcrossHolesNoLeakThroughPublicQuotes() throws Exception {
+        launch(true,false);
+        say("早上好。","");
+        say("私下的暗号是南瓜灯。","a-1");
+        Draft d=new Draft().addressed(PERSON,Collections.singleton("b-2"));
+        d.text="只有风铃听见的铃音";
+        Entry e=add(d,"");
+        say("我们继续吧。","");
+        DiaryBatch batch=DiaryBatch.plan(rows,0,3,20,"风铃","b-2",1).get(0);
+        JSONObject body=(JSONObject)call("buildDiaryBody",cast.get(1),0,batch);
+        assertTrue(body.toString().contains(d.text));
+        assertFalse(body.toString().contains("南瓜灯"));
+        assertFalse(body.toString().contains(e.id));
+        assertFalse(call("buildDiaryBody",cast.get(0),0,3).toString().contains(d.text));
+        assertFalse(call("buildDiaryBody",cast.get(1),0,1).toString().contains(d.text));
+        PlotDiary privateDiary=new PlotDiary(prefs,"home",rows,"b-2");
+        assertTrue(privateDiary.recall(batch.sources));
+        assertTrue(privateDiary.resolve(batch.sources,false).toString().contains(d.text));
+        assertFalse(new PlotDiary(prefs,"home",rows,"a-1").recall(batch.sources));
+        JSONObject author=new JSONObject().put("role","风铃").put("ownerId","b-2").put("content","这段是个人日记")
+                .put("storyDay","2028-02-28").put("sources",batch.sources);
+        prefs.edit().putString("diary_home",new JSONArray().put(author).toString()).commit();
+        String publicBody=call("buildSpeakerBody",cast.get(1),cast).toString();
+        assertFalse(publicBody.contains("这段是个人日记"));
+        assertFalse(publicBody.contains(d.text));
+        say("你记得吗","b-2");
+        assertTrue(call("buildSpeakerBody",cast.get(1),cast).toString().contains("这段是个人日记"));
+        prefs.edit().putString("plots_home",book().toggle(e.track)).commit();
+        String paused=call("buildSpeakerBody",cast.get(1),cast).toString();
+        assertFalse(paused.contains(d.text));
+        assertFalse(paused.contains("这段是个人日记"));
+    }
+
+    @Test public void forkRoundTripAndDisabledOnImport() throws Exception {
+        launch(false,false);
+        Draft d=new Draft();
+        d.text="开篇约定";
+        Entry origin=add(d,"");
+        say("到站了。","");
+        d.text="后续变更";
+        add(d,origin.id);
+        say("走吧。","");
+        JSONObject copy=ArchiveBackup.capture("cos",new JSONObject().put("name","舞台"),prefs,"home");
+        copy.put("messages",new JSONArray(rows));
+        String before=copy.toString();
+        JSONObject fork=PlotBranch.fork(ArchiveBackup.parse(before,"cos"),1);
+        assertEquals(1,new PlotJournal(fork.getString("plots"),false).size());
+        SharedPreferences.Editor edit=prefs.edit();
+        ArchiveBackup.restore(ArchiveBackup.parse(before,"cos"),"new",edit);
+        edit.commit();
+        assertEquals(prefs.getString("plots_home",""),prefs.getString("plots_new",""));
+        StoryBook restored=new StoryBook(prefs,"new");
+        StoryDay.Moment day=new StoryDay.Clock(rows,null,"",null).moment(rows.size());
+        assertFalse(restored.turnContext(rows,false,"",day,rows,null,2,900).contains(d.text));
+        prefs.edit().putBoolean(PlotStore.off("new"),false).commit();
+        assertTrue(restored.turnContext(rows,false,"",day,rows,null,2,900).contains(d.text));
+        assertEquals(before,copy.toString());
+        try {
+            ArchiveBackup.validate(copy.put("plots","{\"version\":100}"),"cos");
+            fail("unknown format");
+        } catch (JSONException expected) { assertTrue(expected.getMessage().contains("剧情簿")); }
+    }
+}

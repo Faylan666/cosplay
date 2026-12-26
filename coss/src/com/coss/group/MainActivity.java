@@ -42,6 +42,9 @@ import com.cos.common.ChatTuning;
 import com.cos.common.ChatOptions;
 import com.cos.common.ChatFlow;
 import com.cos.common.PlotBranch;
+import com.cos.common.PlotStore;
+import com.cos.common.PlotDialogs;
+import com.cos.common.PlotDiary;
 import com.cos.common.PromptBudget;
 import com.cos.common.SceneAccess;
 import com.cos.common.StoryBook;
@@ -507,6 +510,7 @@ public class MainActivity extends Activity {
                 .remove("world_" + id).remove("scene_" + id)
                 .remove("me_name_" + id).remove("me_persona_" + id)
                 .remove(ChatDraft.key(id));
+        PlotStore.clear(ed,id);
         removeDiaryAnchors(id, ed);
         archives.remove(idx);
         if (activeArch >= archives.length()) activeArch = archives.length() - 1;
@@ -825,10 +829,12 @@ public class MainActivity extends Activity {
         List<JSONObject> publicLog = shared ? SceneAccess.view(log, presentIds(), "", true) : null;
         StoryDay.Clock publicClock = shared ? new StoryDay.Clock(log,presentIds(),"",
                 chatStore.story(archId(archive)).dateTimeline()) : null;
+        PlotDiary plot = new PlotDiary(prefs,archId(archive),log,author.uid);
         return DiaryMemory.select(entries, limit, diary -> {
             // An old name alone cannot establish ownership after deletion and re-use.
             if (diary.ownerId.isEmpty() || !author.uid.equals(diary.ownerId)) return false;
-            if (!shared) return true;
+            if (!shared) return plot.recall(diary.sources);
+            if (PlotDiary.linked(diary.sources)) return false;
             try {
                 if (DiarySource.resolve(publicLog, diary.sources, author.name, true, author.uid).length()==0) return false;
                 // A public passage may inherit its day from an older, restricted conversation.
@@ -1084,6 +1090,8 @@ public class MainActivity extends Activity {
             }
         };
         navigator.setReview(review);
+        navigator.setRecord(this::showPlots);
+        storyBar.journal(glass,() -> showPlots(null));
         titleView.setOnClickListener(v -> searchChat(false));
         if (glass.active()) titleView.setMinHeight(dp(48));
         titleView.setOnLongClickListener(v -> { searchChat(true); return true; });
@@ -1584,6 +1592,7 @@ public class MainActivity extends Activity {
             ((PagedChat) log).prepareTurn(viewers, target, chatStore.story(aid).dateTimeline(),
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(aid), false), copy -> {
+                PlotStore.prepare(prefs,aid,true,copy);
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
                 for (int i = 0; i < names.size(); i++)
                     GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
@@ -1888,7 +1897,9 @@ public class MainActivity extends Activity {
     }
 
     private JSONObject buildDiaryBody(Role role, int archive, DiaryBatch batch) throws Exception {
-        return DiaryPrompt.build(getModel(), role.name, myName(archive), batch.transcript, styles(archId(archive)).optInt(role.name), batch.storyDay);
+        return new PlotDiary(prefs,archId(archive),log,role.uid).include(batch,
+                DiaryPrompt.build(getModel(),role.name,myName(archive),batch.transcript,
+                        styles(archId(archive)).optInt(role.name),batch.storyDay));
     }
 
     /** 构造共享的对话历史（转成 OpenAI messages）。 */
@@ -1943,7 +1954,7 @@ public class MainActivity extends Activity {
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
                 + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), historyWindow(),
                     prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(archName()), false))
-                + book.withClock(visible,generatingChoice,direct,moment)
+                + book.turnContext(visible,generatingChoice,direct,moment,log,chatViewers(),until,new ChatTuning(prefs).plotBudget())
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);
         final int sanLevel = sanitizeLevel();
@@ -2273,6 +2284,12 @@ public class MainActivity extends Activity {
         if (storyBar != null) storyBar.update(archName(), presentIds());
     }
 
+    private void showPlots(JSONObject message) {
+        String id=archName();
+        new PlotDialogs(this,prefs,id,this::newDialog,log,navigator,glass,presentIds(),
+                () -> sending || id.equals(diaryTarget) || !id.equals(archName()),this::editClock).open(message);
+    }
+
     private void editClock() {
         List<String> everyone = new ArrayList<>();
         for (Role role : cast) everyone.add(role.uid);
@@ -2297,7 +2314,7 @@ public class MainActivity extends Activity {
                 "预览发送给模型的记忆",
                 stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
                 "记忆 2.0 · 事件与章节", "剧情日历", storyBar.option(),
-                "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0"
+                "\u6e05\u7a7a\u5168\u90e8\u65e5\u8bb0", "剧情簿 · 进展与知情范围"
         };
         newDialog()
                 .setTitle("\u65e5\u8bb0 / \u8bb0\u5fc6")
@@ -2328,7 +2345,8 @@ public class MainActivity extends Activity {
                         else events.calendar(presentIds(), names, i -> showDiaryDetail(id, i, readDiaries(id).get(i)));
                     }
                     else if (which == 13) storyBar.toggle();
-                    else confirmClearDiaries();
+                    else if (which == 14) confirmClearDiaries();
+                    else showPlots(null);
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))
                 .setPositiveButton("收藏", (d, w) -> searchChat(true))
@@ -2357,6 +2375,7 @@ public class MainActivity extends Activity {
             if (body.length() > 20) body = body.substring(0, 20) + "…";
             sb.append(" · ").append(body.isEmpty() ? "（无内容）" : body);
         }
+        if (PlotDiary.linked(d.sources)) sb.append(" · 含剧情簿");
         if (d.memoryMode == DiaryMemory.PINNED) sb.append(" · 已固定");
         if (d.memoryMode == DiaryMemory.EXCLUDED) sb.append(" · 已排除");
         return sb.toString();
@@ -2508,6 +2527,7 @@ public class MainActivity extends Activity {
                     while (it.hasNext()) {
                         Diary item = it.next();
                         if (!entry.ownerId.equals(item.ownerId) || !entry.role.equals(item.role) || !entry.storyDay.equals(item.storyDay) || (entry.storyDay.isEmpty() && !entry.date.equals(item.date)) || entry.memoryMode != item.memoryMode) continue;
+                        if (PlotDiary.linked(entry.sources)!=PlotDiary.linked(item.sources)) continue;
                         if (!item.fullMood().isEmpty()) {
                             if (moods.length() > 0) moods.append("、");
                             moods.append(item.fullMood());
@@ -2531,12 +2551,15 @@ public class MainActivity extends Activity {
         if (!id.equals(archName())) { toast("请回到原存档"); return; }
         try {
             Role author = null;
-            for (Role r : cast) if (r.name.equals(entry.role)) author = r;
+            for (Role r : cast) if (!entry.ownerId.isEmpty() && r.uid.equals(entry.ownerId)) author = r;
             if (author == null || (!entry.ownerId.isEmpty() && !entry.ownerId.equals(author.uid))) { toast("原日记作者已移出群聊"); return; }
             JSONArray lines = DiarySource.resolve(personalLog(author), entry.sources, entry.role, true, author.uid);
             if (lines.length() == 0) { toast("没有原文关联，或聊天记录已变化"); return; }
+            JSONArray evidence=new PlotDiary(prefs,id,log,author.uid).resolve(entry.sources,false);
             if (!rewrite) {
                 StringBuilder text = new StringBuilder();
+                for (int i=0;i<evidence.length();i++)
+                    text.append("剧情簿 · ").append(evidence.getString(i)).append("\n\n");
                 for (int i = 0; i < lines.length(); i++) {
                     JSONObject line = lines.getJSONObject(i);
                     text.append(line.getString("发言者")).append("：").append(line.getString("内容")).append("\n\n");
@@ -2547,6 +2570,7 @@ public class MainActivity extends Activity {
             if (sending || diaryRequest != null) { toast("请等生成结束"); return; }
             if (getKey().isEmpty()) { showSettings(); return; }
             JSONObject body = DiaryPrompt.build(getModel(), entry.role, myName(activeArch), lines, styles(id).optInt(entry.role), entry.storyDay);
+            PlotDiary.attach(body,evidence);
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             diaryRequest = request;
             diaryTarget = id;
@@ -3014,10 +3038,11 @@ public class MainActivity extends Activity {
 
             SharedPreferences.Editor edit = prefs.edit();
             ArchiveBackup.restore(backup, id, edit, token);
+            if (branch) PlotStore.inherit(edit,id,prefs,archName());
             archives.put(entry);
             edit.putString("archives", archives.toString()).apply();
             switchArchive(archives.length() - 1);
-            toast("已创建存档副本");
+            toast(PlotStore.enabled(prefs,id) ? "已创建存档副本" : "已创建副本，剧情簿暂不带入对话，请先核对");
         } catch (org.json.JSONException e) {
             toast("无法恢复存档：" + e.getMessage());
         }
@@ -3655,7 +3680,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmClearLog() {
-        newDialog().setTitle("清空聊天、消息收藏和时间线，保留关系、表达偏好、长期记忆和日记？")
+        newDialog().setTitle("清空聊天、消息收藏、剧情簿和时间线，保留关系、表达偏好、长期记忆和日记？")
                 .setMessage(recovery.notice(archName()).trim())
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
@@ -3664,7 +3689,7 @@ public class MainActivity extends Activity {
                     cancelDiary(aid);
                     recovery.before(aid, recoverySource(aid), () -> {
                         SharedPreferences.Editor edit = prefs.edit();
-                        edit.remove("timeline_" + aid);
+                        PlotStore.clear(edit,aid).remove("timeline_" + aid);
                         removeDiaryAnchors(aid, edit);
                         JSONArray members = new JSONArray();
                         for (Role role : cast) {

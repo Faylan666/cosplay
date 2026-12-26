@@ -14,6 +14,13 @@ public final class DiarySource {
         return anchor < 0 || anchor > end ? 0 : anchor;
     }
 
+    static String hash(String text) {
+        try {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            return new java.math.BigInteger(1, hash.digest(text.getBytes(StandardCharsets.UTF_8))).toString(16);
+        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
     // Hash only the selected messages. Discarding alternate replies must not invalidate the link.
     static String digest(List<JSONObject> log, int from, int end) {
         try {

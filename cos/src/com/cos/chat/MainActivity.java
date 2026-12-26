@@ -42,6 +42,9 @@ import com.cos.common.ChatTuning;
 import com.cos.common.ChatOptions;
 import com.cos.common.ChatFlow;
 import com.cos.common.PlotBranch;
+import com.cos.common.PlotStore;
+import com.cos.common.PlotDialogs;
+import com.cos.common.PlotDiary;
 import com.cos.common.PromptBudget;
 import com.cos.common.StoryBook;
 import com.cos.common.StoryBar;
@@ -447,6 +450,8 @@ public class MainActivity extends Activity {
             }
         };
         navigator.setReview(review);
+        navigator.setRecord(this::showPlots);
+        storyBar.journal(glass,() -> showPlots(null));
         titleView.setOnClickListener(v -> searchChat(false));
         if (glass.active()) titleView.setMinHeight(dp(48));
         titleView.setOnLongClickListener(v -> { searchChat(true); return true; });
@@ -931,7 +936,10 @@ public class MainActivity extends Activity {
             ((PagedChat) history).prepareTurn(null, "", chatStore.story(sid).dateTimeline(),
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(sid), false),
-                    copy -> RoleState.evaluate(base, copy, name, false, alternate),
+                    copy -> {
+                        PlotStore.prepare(prefs,sid,false,copy);
+                        RoleState.evaluate(base, copy, name, false, alternate);
+                    },
                     () -> {
                         if (isCurrent(generation, sid)) startTurn(slotIndex, generation, sid);
                     }, () -> preparationFailed(generation, sid));
@@ -1046,7 +1054,7 @@ public class MainActivity extends Activity {
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
-            sysBuf.append(book.withClock(history,generatingChoice,"",moment));
+            sysBuf.append(book.turnContext(history,generatingChoice,"",moment,history,null,end,new ChatTuning(prefs).plotBudget()));
             sys.put("content", sysBuf.toString());
             msgs.put(sys);
         }
@@ -1295,8 +1303,9 @@ public class MainActivity extends Activity {
     }
 
     private JSONObject buildDiaryBody(int slotIndex, DiaryBatch batch) throws Exception {
-        return DiaryPrompt.build(getModel(), slotName(slotIndex), myName(slotIndex), batch.transcript,
-                styles(slotId(slotIndex)).optInt("single"), batch.storyDay);
+        return new PlotDiary(prefs,slotId(slotIndex),history,null).include(batch,
+                DiaryPrompt.build(getModel(),slotName(slotIndex),myName(slotIndex),batch.transcript,
+                        styles(slotId(slotIndex)).optInt("single"),batch.storyDay));
     }
 
     private List<Diary> readDiaries(String sid) {
@@ -1348,6 +1357,12 @@ public class MainActivity extends Activity {
         if (storyBar != null) storyBar.update(slotId(activeSlot), null);
     }
 
+    private void showPlots(JSONObject message) {
+        String id=slotId(activeSlot);
+        new PlotDialogs(this,prefs,id,this::newDialog,history,navigator,glass,null,
+                () -> sending || id.equals(diaryTarget) || !id.equals(slotId(activeSlot)),this::editClock).open(message);
+    }
+
     private void editClock() {
         new StoryDialogs(chatStore.story(slotId(activeSlot)), this::newDialog, history).world();
     }
@@ -1369,7 +1384,7 @@ public class MainActivity extends Activity {
                         "预览发送给模型的记忆",
                         stories.memoryTitle(), "剧情时间线", "日记日历", "日记文风", "世界状态",
                         "记忆 2.0 · 事件与章节", "剧情日历", storyBar.option(),
-                        "\u6e05\u7a7a\u672c\u5b58\u6863\u65e5\u8bb0"
+                        "\u6e05\u7a7a\u672c\u5b58\u6863\u65e5\u8bb0", "剧情簿 · 进展与知情范围"
                 }, (d, which) -> {
                     if (which == 0) viewDiaries();
                     else if (which == 1) {
@@ -1394,7 +1409,8 @@ public class MainActivity extends Activity {
                         else events.calendar(null, null, i -> showDiaryDetail(id, i, readDiaries(id).get(i)));
                     }
                     else if (which == 12) storyBar.toggle();
-                    else clearDiaries();
+                    else if (which == 13) clearDiaries();
+                    else showPlots(null);
                 })
                 .setNeutralButton("查找聊天", (d, w) -> searchChat(false))
                 .setPositiveButton("收藏", (d, w) -> searchChat(true))
@@ -1421,6 +1437,7 @@ public class MainActivity extends Activity {
             if (body.length() > 24) body = body.substring(0, 24) + "…";
             sb.append(body.isEmpty() ? "（无内容）" : body);
         }
+        if (PlotDiary.linked(d.sources)) sb.append(" · 含剧情簿");
         if (d.memoryMode == DiaryMemory.PINNED) sb.append(" · 已固定");
         if (d.memoryMode == DiaryMemory.EXCLUDED) sb.append(" · 已排除");
         return sb.toString();
@@ -1539,6 +1556,7 @@ public class MainActivity extends Activity {
                     while (it.hasNext()) {
                         Diary item = it.next();
                         if (!entry.storyDay.equals(item.storyDay) || (entry.storyDay.isEmpty() && !entry.date.equals(item.date)) || entry.memoryMode != item.memoryMode) continue;
+                        if (PlotDiary.linked(entry.sources)!=PlotDiary.linked(item.sources)) continue;
                         if (!item.fullMood().isEmpty()) {
                             if (moods.length() > 0) moods.append("、");
                             moods.append(item.fullMood());
@@ -1563,8 +1581,11 @@ public class MainActivity extends Activity {
         try {
             JSONArray lines = DiarySource.resolve(history, entry.sources, slotName(activeSlot), false);
             if (lines.length() == 0) { toast("没有原文关联，或聊天记录已变化"); return; }
+            JSONArray evidence=new PlotDiary(prefs,id,history,null).resolve(entry.sources,false);
             if (!rewrite) {
                 StringBuilder text = new StringBuilder();
+                for (int i=0;i<evidence.length();i++)
+                    text.append("剧情簿 · ").append(evidence.getString(i)).append("\n\n");
                 for (int i = 0; i < lines.length(); i++) {
                     JSONObject line = lines.getJSONObject(i);
                     text.append(line.getString("发言者")).append("：").append(line.getString("内容")).append("\n\n");
@@ -1575,6 +1596,7 @@ public class MainActivity extends Activity {
             if (sending || diaryRequest != null) { toast("请等生成结束"); return; }
             if (getKey().isEmpty()) { showSettings(); return; }
             JSONObject body = DiaryPrompt.build(getModel(), slotName(activeSlot), myName(activeSlot), lines, styles(id).optInt("single"), entry.storyDay);
+            PlotDiary.attach(body,evidence);
             ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
             diaryRequest = request;
             diaryTarget = id;
@@ -1750,7 +1772,9 @@ public class MainActivity extends Activity {
     /** 把最近几篇日记整理成回忆块，塞进 system 提示词。 */
     private String buildMemoryBlock() { return buildMemoryBlock(activeSlot); }
     private List<Diary> selectedMemory(int index) {
-        return DiaryMemory.select(readDiaries(slotId(index)), prefs.getInt("memoryCount", 5));
+        PlotDiary plot=new PlotDiary(prefs,slotId(index),history,null);
+        return DiaryMemory.select(readDiaries(slotId(index)),prefs.getInt("memoryCount",5),
+                d -> plot.recall(d.sources));
     }
 
     private String buildMemoryBlock(int idx) {
@@ -1884,7 +1908,7 @@ public class MainActivity extends Activity {
         saveSlots.remove(idx);
         if (activeSlot >= saveSlots.length()) activeSlot = saveSlots.length() - 1;
         else if (activeSlot > idx) activeSlot--;
-        SharedPreferences.Editor removed = prefs.edit().remove("history_" + sid).remove("diary_" + sid).remove(ChatDraft.key(sid))
+        SharedPreferences.Editor removed = PlotStore.clear(prefs.edit(),sid).remove("history_" + sid).remove("diary_" + sid).remove(ChatDraft.key(sid))
                 .remove("relation_" + sid).remove(EventMemory.key(sid)).remove("memories_" + sid).remove("timeline_" + sid).remove("diaryStyles_" + sid)
                 .remove("world_" + sid).remove("scene_" + sid)
                 .remove("sinceDiary_" + sid).remove("diaryAnchor_" + sid)
@@ -1902,7 +1926,7 @@ public class MainActivity extends Activity {
     private void confirmNewChat() {
         newDialog()
                 .setTitle("开始新对话")
-                .setMessage("清空聊天、消息收藏和剧情时间线。保留当前关系、表达偏好、长期记忆和日记。" + recovery.notice(slotId(activeSlot)))
+                .setMessage("清空聊天、消息收藏、剧情簿和剧情时间线。保留当前关系、表达偏好、长期记忆和日记。" + recovery.notice(slotId(activeSlot)))
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清空", (d, w) -> {
                     cancelChat();
@@ -1910,7 +1934,7 @@ public class MainActivity extends Activity {
                     cancelDiary(sid);
                     recovery.before(sid, recoverySource(sid), () -> {
                         JSONObject carry = RoleState.newChat(relation(activeSlot), history, slotName(activeSlot), false);
-                        if (!chatStore.startFresh(sid, prefs.edit().putString("relation_" + sid, carry.toString())
+                        if (!chatStore.startFresh(sid, PlotStore.clear(prefs.edit(),sid).putString("relation_" + sid, carry.toString())
                                 .remove("timeline_" + sid).remove("diaryAnchor_" + sid).remove("sinceDiary_" + sid))) {
                             toast("无法读取日记，已保留原聊天");
                             return;
@@ -2251,10 +2275,11 @@ public class MainActivity extends Activity {
                     .put("firstMes", ChatApi.string(backup, "firstMes"));
             SharedPreferences.Editor edit = prefs.edit();
             ArchiveBackup.restore(backup, id, edit, token);
+            if (branch) PlotStore.inherit(edit,id,prefs,slotId(activeSlot));
             saveSlots.put(entry);
             edit.putString("slots", saveSlots.toString()).apply();
             switchSlot(saveSlots.length() - 1);
-            toast("已创建存档副本");
+            toast(PlotStore.enabled(prefs,id) ? "已创建存档副本" : "已创建副本，剧情簿暂不带入对话，请先核对");
         } catch (org.json.JSONException e) {
             toast("无法恢复存档：" + e.getMessage());
         }

@@ -6,12 +6,13 @@ import java.util.*;
 /** Visible messages only. All positions refer to the original log, even in private chats. */
 public final class DiaryBatch {
     public static final int MAX_MESSAGES = 20, MAX_CALLS = 5;
-    public final int end;
+    public final int from, end;
     public final String storyDay;
     public final JSONArray transcript = new JSONArray(), sources = new JSONArray();
 
-    private DiaryBatch(List<JSONObject> rows, List<Integer> indices, String author, String uid, String day)
+    private DiaryBatch(List<JSONObject> rows, List<Integer> indices, String author, String uid, String day, int start)
             throws JSONException {
+        this.from=start;
         storyDay = day;
         end = indices.get(indices.size() - 1) + 1;
         // Keep separate source ranges across holes. No hidden content or digest enters this diary.
@@ -100,7 +101,7 @@ public final class DiaryBatch {
                 indices.add(i);
             }
             if (indices.isEmpty()) break;
-            DiaryBatch next = new DiaryBatch(rows, indices, author, uid, day);
+            DiaryBatch next = new DiaryBatch(rows, indices, author, uid, day, cursor);
             batches.add(next);
             cursor = next.end;
         }

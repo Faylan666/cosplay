@@ -36,7 +36,7 @@ final class ArchiveSet {
 
     static final class Preview {
         int count, roles;
-        long messages, diaries;
+        long messages, diaries, plots;
         byte[] digest;
         private EncryptedArchive opened;
         final StringBuilder names = new StringBuilder();
@@ -45,6 +45,8 @@ final class ArchiveSet {
             int n = file.getJSONArray("messages").length();
             int d = file.getJSONArray("diaries").length();
             int r = file.has("roles") ? file.getJSONArray("roles").length() : 1;
+            String raw=ChatApi.string(file,"plots");
+            if (!raw.isEmpty()) plots+=new JSONObject(raw).getJSONArray("entries").length();
             roles += r;
             messages += n;
             diaries += d;
@@ -53,8 +55,9 @@ final class ArchiveSet {
         }
         String summary() {
             return "已校验 " + count + " 份存档，共 " + roles + " 个角色、" + messages + " 条消息、"
-                    + diaries + " 篇日记。\n" + names + (count>10 ? "\n…" : "")
-                    + "\n\n全部创建为新副本，现有存档不变。副本默认关闭事件自动召回，需要时请在「日记 → 记忆 2.0」重新开启。";
+                    + diaries + " 篇日记" + (plots>0?"、"+plots+" 条剧情记录":"") + "。\n" + names + (count>10 ? "\n…" : "")
+                    + "\n\n全部创建为新副本，现有存档不变。副本默认关闭事件自动召回，需要时请在「日记 → 记忆 2.0」重新开启。"
+                    + (plots>0?"恢复的剧情簿只在本机可见，核对后可在剧情簿开启带入聊天与日记。":"");
         }
     }
 

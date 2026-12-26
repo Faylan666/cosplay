@@ -130,7 +130,7 @@ public final class StoryDay {
         return head.group(2).startsWith("第") && (head.group(1)!=null || head.group().startsWith("【"));
     }
 
-    private static String plus(String previous, int delta) {
+    static String plus(String previous, int delta) {
         if (delta<=0) return previous;
         Matcher day = DAY.matcher(previous), date = DATE.matcher(previous);
         if (date.matches()) return date(date,delta);
@@ -139,7 +139,7 @@ public final class StoryDay {
         return normalize(previous+"后"+delta+"天");
     }
 
-    private static int minutes(String text) {
+    static int minutes(String text) {
         Matcher m = TIME.matcher(text);
         if (!m.matches()) return -1;
         int h = m.group(2).equals("零") ? 0 : number(m.group(2));
@@ -154,7 +154,7 @@ public final class StoryDay {
         return h*60+min;
     }
 
-    private static String format(int min) {
+    static String format(int min) {
         return String.format(Locale.US,"%02d:%02d",min/60%24,min%60);
     }
 
@@ -294,6 +294,7 @@ public final class StoryDay {
 
         public String at(int end) { return moment(end).day; }
         public String row(int index) { return read(index).day; }
+        Moment atLine(int index) { return read(index); }
 
         public Moment moment(int end) {
             if (manual.containsKey(end)) return manual.get(end);

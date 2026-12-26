@@ -175,6 +175,8 @@ public final class ChatNavigator {
     }
 
     private ReplyReview review;
+    private ChatControls.Record record;
+    public void setRecord(ChatControls.Record record) { this.record=record; }
     public void setReview(ReplyReview review) { this.review = review; }
 
     public void bind(View row, JSONObject message, Runnable branch, ChatControls.Edit edit) {
@@ -186,7 +188,7 @@ public final class ChatNavigator {
         fold(body);
         body.setTag(message);
         marker(body, message);
-        ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit, review);
+        ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit, review, record);
     }
 
     static void fold(TextView body) {
