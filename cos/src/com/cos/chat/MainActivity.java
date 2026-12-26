@@ -844,6 +844,12 @@ public class MainActivity extends Activity {
         msgContainer.addView(choiceRow);
     }
 
+    private void saveChoice(int player) {
+        if (!PlotStore.afterChoice(prefs,slotId(activeSlot),false,player,history.size()))
+            toast("候选已切换，请核对剧情簿和时间线");
+        saveHistory(true);
+    }
+
     private void changeChoice(int target) {
         if (sending) return;
         int p = ReplyChoices.player(history);
@@ -852,7 +858,7 @@ public class MainActivity extends Activity {
         if (target < 0) {
             sendReply(true, true);
         } else if (ReplyChoices.choose(history, target, null)) {
-            saveHistory(true);
+            saveChoice(p);
             renderHistory();
         } else toast("候选回复无效");
     }
@@ -864,7 +870,7 @@ public class MainActivity extends Activity {
                 toast("未能保存候选回复");
                 return;
             }
-            saveHistory(true);
+            saveChoice(p);
             renderHistory();
             return;
         }

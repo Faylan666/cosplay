@@ -110,7 +110,8 @@ final class PlotJournal {
             line=object.optInt("line",-1);
             day=field("day",64);
             time=field("time",64);
-            require(at>=0 && line>=-1 && line<at,"来源消息位置无效");
+            require(at>=0 && line>=-1 && (line<at || object.optBoolean("outsideTurn")),
+                    "来源消息位置无效");
             if (line>=0) required("proof",64);
             Set<String> ids=new LinkedHashSet<>();
             JSONArray people=object.getJSONArray("to");
@@ -296,6 +297,32 @@ final class PlotJournal {
     String undo(String track) {
         List<Entry> chain=changes(track);
         return chain.size()==1?delete(track):copy(Integer.MAX_VALUE,"",chain.get(chain.size()-1).id,"").toString();
+    }
+
+    /** Changing the final reply may change its number of bubbles. Move the
+     * time of recording with the turn, never the original evidence index. */
+    String afterChoice(int player,int end) throws JSONException {
+        JSONObject result=copy(Integer.MAX_VALUE,"","","");
+        JSONArray list=result.getJSONArray("entries");
+        boolean changed=false;
+        int i=0;
+        for (Entry e:entries.values()) {
+            if (e.at>player+1 && e.at!=end) {
+                JSONObject next=new JSONObject(e.data.toString());
+                next.put("at",end);
+                // This original belongs to another variant. Appending a new
+                // turn with identical text at that index must not reactivate it.
+                if (e.line>=end) next.put("outsideTurn",true);
+                else next.remove("outsideTurn");
+                list.put(i,next);
+                changed=true;
+            }
+            i++;
+        }
+        if (!changed) return null;
+        String raw=result.toString();
+        new PlotJournal(raw,group);
+        return raw;
     }
 
     String append(Draft draft, String track, List<JSONObject> rows) throws JSONException {

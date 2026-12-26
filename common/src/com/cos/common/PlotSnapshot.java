@@ -31,7 +31,7 @@ final class PlotSnapshot {
         // same page 1,000 times. A chat can contain hundreds of thousands of rows.
         TreeMap<Integer,List<Entry>> evidence=new TreeMap<>();
         for (Entry e:journal.all()) {
-            if (e.at>rows.size()) detached.add(e.id);
+            if (e.at>rows.size() || e.line>=e.at) detached.add(e.id);
             else if (e.line>=0) {
                 if (!evidence.containsKey(e.line)) evidence.put(e.line,new ArrayList<>());
                 evidence.get(e.line).add(e);

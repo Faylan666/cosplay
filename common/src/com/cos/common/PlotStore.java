@@ -28,6 +28,37 @@ public final class PlotStore {
                 .putBoolean(PlotTrail.key(id),prefs.getBoolean(PlotTrail.key(original),false));
     }
 
+    public static boolean afterChoice(SharedPreferences prefs,String id,boolean group,int player,int end) {
+        if (player<0 || end<=player+1) return false;
+        String prior=raw(prefs,id), timeline=prefs.getString("timeline_"+id,"");
+        if (prior.isEmpty() && timeline.isEmpty()) return true;
+        SharedPreferences.Editor edit=prefs.edit();
+        try {
+            if (!prior.isEmpty()) {
+                String next=new PlotJournal(prior,group).afterChoice(player,end);
+                if (next!=null) edit.putString(key(id),next);
+            }
+            if (!timeline.isEmpty()) {
+                JSONArray nodes=new JSONArray(timeline);
+                boolean changed=false;
+                for (int i=0;i<nodes.length();i++) {
+                    JSONObject node=nodes.getJSONObject(i);
+                    int at=node.optInt("dateFrom",-1);
+                    if (at>player+1 && at!=end) {
+                        node.put("dateFrom",end);
+                        changed=true;
+                    }
+                }
+                if (changed) edit.putString("timeline_"+id,nodes.toString());
+            }
+            edit.apply();
+            return true;
+        } catch (JSONException | IllegalArgumentException invalid) {
+            // Keep the original data available for inspection or export.
+            return false;
+        }
+    }
+
     public static void prepare(SharedPreferences prefs,String id,boolean group,PagedChat rows) {
         String raw=raw(prefs,id);
         if (!raw.isEmpty() && enabled(prefs,id)) PlotSnapshot.read(raw,group,rows);

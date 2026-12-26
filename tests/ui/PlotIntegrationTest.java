@@ -309,6 +309,52 @@ public class PlotIntegrationTest {
         assertFalse(paused.contains("这段是个人日记"));
     }
 
+    private void switchLastVariant(boolean group) throws Exception {
+        launch(group,false);
+        say("谁来送信？","");
+        call("commitTurn",Arrays.asList(ReplyChoices.line("narrator","","一阵风吹来"),
+                ReplyChoices.line(group?"assistant":"char","林舟","我答应你，明早到石桥。")));
+        JSONObject original=rows.get(2);
+        Draft d=new Draft().source(rows,2);
+        if (group) d.addressed(ROOM,Arrays.asList("a-1","b-2"));
+        d.text="石桥送信";
+        Entry quote=add(d,"");
+        d.source(rows,-1);
+        d.text="单独写下的进展";
+        Entry note=add(d,"");
+        StoryBook story=new StoryBook(prefs,"home");
+        story.timeline.put(story.current().put("dateFrom",3).put("剧情时间","23:52"));
+        story.save();
+        Field flag=app.getClass().getDeclaredField("generatingChoice");
+        flag.setAccessible(true);
+        flag.setBoolean(app,true);
+        call("commitTurn",Collections.singletonList(ReplyChoices.line(group?"assistant":"char","林舟","我再想想。")));
+        flag.setBoolean(app,false);
+        assertEquals(2,rows.size());
+        assertEquals(2,book().get(note.id).at);
+        assertEquals(2,new StoryBook(prefs,"home").timeline.getJSONObject(1).getInt("dateFrom"));
+        PlotSnapshot shorter=PlotSnapshot.read(PlotStore.raw(prefs,"home"),group,rows);
+        assertTrue(shorter.detached(quote));
+        assertFalse(shorter.detached(note));
+        // A new manual fact still saves after shortening a reply.
+        d.text="码头营业时间";
+        add(d,"");
+        call("changeChoice",0);
+        assertEquals(3,rows.size());
+        assertEquals(3,book().get(note.id).at);
+        assertEquals(3,new StoryBook(prefs,"home").timeline.getJSONObject(1).getInt("dateFrom"));
+        assertFalse(PlotSnapshot.read(PlotStore.raw(prefs,"home"),group,rows).detached(quote));
+        call("changeChoice",1);
+        assertEquals(2,rows.size());
+        rows.add(original);
+        assertTrue(new PlotSnapshot(PlotStore.raw(prefs,"home"),group,rows).detached(quote));
+    }
+
+    @Test public void variantsDoNotShiftProofIntoAnotherTurn() throws Exception {
+        switchLastVariant(false);
+        switchLastVariant(true);
+    }
+
     @Test public void temporaryWeatherRevertsAtTheChosenHour() throws Exception {
         launch(false,false);
         say("先留在这里。","");
