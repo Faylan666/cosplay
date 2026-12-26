@@ -187,6 +187,34 @@ public class PlotIntegrationTest {
         assertFalse(publicRequest.contains("风暴计划"));
     }
 
+    @Test public void newRecipientsDoNotInheritPrivateFields() throws Exception {
+        launch(true,false);
+        say("我来处理。","a-1");
+        Draft d=new Draft().addressed(PERSON,Collections.singleton("a-1"));
+        d.kind=PROMISE;
+        d.subject="蓝鹊港";
+        d.due=PlotTime.parse("2028-02-29","12:30");
+        d.text="私下约定";
+        add(d,"");
+        call("showPlots",(Object)null);
+        ((View)get(dialog(),d.subject).getParent()).performClick();
+        get(dialog(),"记录进展").performClick();
+        AlertDialog edit=dialog();
+        assertEquals(d.subject,((EditText)get(edit,"标题（可选）")).getText().toString());
+        assertEquals("12:30",((EditText)get(edit,"具体时刻（可选）")).getText().toString());
+        get(edit,"仅私聊 · 林舟  ▾").performClick();
+        choose(dialog(),0);
+        for (String field:new String[]{"标题（可选）","具体时刻（可选）","约定日期","本次进展"})
+            assertEquals(field,0,((EditText)get(edit,field)).length());
+        ((EditText)get(edit,"本次进展")).setText("活动时间另行通知");
+        edit.getButton(-1).performClick();
+        confirm();
+        say("什么活动？","");
+        String sent=call("buildStageBody",cast).toString();
+        assertTrue(sent.contains("活动时间另行通知"));
+        for (String old:new String[]{d.subject,d.text,"12:30"}) assertFalse(sent.contains(old));
+    }
+
     @Test public void personalDiaryAcrossHolesNoLeakThroughPublicQuotes() throws Exception {
         launch(true,false);
         say("早上好。","");

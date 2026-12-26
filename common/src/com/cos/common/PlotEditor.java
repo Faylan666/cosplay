@@ -19,7 +19,8 @@ final class PlotEditor {
     private final PlotTime clock;
     private final List<String> eligible=new ArrayList<>();
     private final Map<String,Entry> senders=new LinkedHashMap<>();
-    private TextView audience, status, holder, speaker, trigger;
+    private TextView audience, status, holder, speaker, trigger, resetNotice;
+    private boolean inherited;
     private EditText title, text, place, date, hour;
 
     PlotEditor(PlotDialogs host,String track,String kind,String mode,int line) {
@@ -32,13 +33,33 @@ final class PlotEditor {
         draft.kind=kind;
         draft.mode=mode;
         draft.source(host.rows,line);
-        draft.state=previous==null ? states(kind)[0] : previous.state;
+        draft.state=states(kind)[0];
         String uid=source==null?"":ChatApi.string(source,"privateTo");
         StoryDay.Moment when=uid.isEmpty()?host.now:host.clock(uid).moment(host.rows.size());
         clock=PlotTime.now(when);
         draft.day=when.day;
         draft.time=when.time;
-        if (record && previous!=null) {
+        if (host.group) {
+            for (String member:host.names.keySet()) {
+                boolean here=host.present.contains(member);
+                if ((here || source!=null && record) && (source==null
+                        || SceneAccess.visible(source,Collections.singleton(member),member))) eligible.add(member);
+                if (here && !record) for (Entry event:host.journal.changes(track)) {
+                    if (!host.snapshot.detached(event) && event.to.contains(member) && !member.equals(event.by))
+                        senders.put(member,event);
+                }
+            }
+            draft.scope="";
+            if (!uid.isEmpty() && eligible.contains(uid)) draft.addressed(PERSON,Collections.singleton(uid));
+            else if (record && previous!=null && eligible.containsAll(previous.to)
+                    && (!ROOM.equals(previous.scope) || previous.to.equals(new HashSet<>(host.present))))
+                draft.addressed(previous.scope,previous.to);
+            else if (source!=null && canShare()) draft.addressed(ROOM,host.present);
+            else if (record && eligible.isEmpty()) draft.addressed(SELF,null);
+        } else if (record && previous!=null && SELF.equals(previous.scope)) draft.addressed(SELF,null);
+        if (record && previous!=null && withinPreviousAudience()) {
+            inherited=true;
+            draft.state=previous.state;
             draft.subject=previous.subject;
             draft.due=previous.due;
             draft.holder=previous.holder;
@@ -52,24 +73,31 @@ final class PlotEditor {
                 if (suggested!=PlotTime.NONE) draft.due=suggested;
             }
         }
-        if (host.group) {
-            for (String member:host.names.keySet()) {
-                boolean here=host.present.contains(member);
-                if ((here || source!=null && record) && (source==null
-                        || SceneAccess.visible(source,Collections.singleton(member),member))) eligible.add(member);
-                if (here && !record) for (Entry event:host.journal.changes(track)) {
-                    if (!host.snapshot.detached(event) && event.to.contains(member) && !member.equals(event.by))
-                        senders.put(member,event);
-                }
-            }
-            draft.scope="";
-            if (!uid.isEmpty() && eligible.contains(uid)) draft.addressed(PERSON,Collections.singleton(uid));
-            else if (source!=null && canShare()) draft.addressed(ROOM,host.present);
-            else if (record && eligible.isEmpty()) draft.addressed(SELF,null);
-            else if (record && previous!=null && source==null && eligible.containsAll(previous.to)
-                    && (!ROOM.equals(previous.scope) || previous.to.equals(new HashSet<>(host.present))))
-                draft.addressed(previous.scope,previous.to);
+    }
+
+    // A new recipient cannot see facts carried over from another version, even
+    // through an unnoticed date, holder or title in the second part of the form.
+    private boolean withinPreviousAudience() {
+        if (SELF.equals(draft.scope)) return true;
+        if (draft.scope.isEmpty() || SELF.equals(previous.scope)) return false;
+        if (ROOM.equals(draft.scope) && !ROOM.equals(previous.scope)) return false;
+        return previous.to.containsAll(draft.to);
+    }
+
+    private void changedAudience() {
+        showScope();
+        if (!inherited || withinPreviousAudience()) return;
+        inherited=false;
+        if (title!=null && previous.subject.contentEquals(title.getText())) title.setText("");
+        if (place!=null && previous.place.contentEquals(place.getText())) place.setText("");
+        if (date!=null && previous.due.day.contentEquals(date.getText()) && previous.due.time.contentEquals(hour.getText())) {
+            date.setText("");
+            hour.setText("");
         }
+        if (draft.holder.equals(previous.holder)) draft.holder="";
+        if (draft.state.equals(previous.state)) draft.state=states(draft.kind)[0];
+        showState();
+        resetNotice.setVisibility(android.view.View.VISIBLE);
     }
 
     private boolean canShare() {
@@ -98,6 +126,10 @@ final class PlotEditor {
         audience=ui.button(box,"",false,this::chooseAudience);
         showScope();
         if (record) {
+            if (previous!=null) {
+                resetNotice=ui.note(box,"知情范围已变化，没有沿用旧版本的预填信息，请重新确认状态、标题和细节。");
+                resetNotice.setVisibility(inherited?android.view.View.GONE:android.view.View.VISIBLE);
+            }
             status=ui.button(box,"",false,() -> ui.pick("选择状态",states(draft.kind),i -> {
                 draft.state=states(draft.kind)[i];
                 showState();
@@ -238,7 +270,7 @@ final class PlotEditor {
             String mode=scopes.get(i);
             if (PERSON.equals(mode)) { members(choices); return; }
             draft.addressed(mode,ROOM.equals(mode)?host.present:null);
-            showScope();
+            changedAudience();
         });
     }
 
@@ -255,7 +287,7 @@ final class PlotEditor {
                     for (int i=0;i<ids.size();i++) if (checked[i]) chosen.add(ids.get(i));
                     if (chosen.isEmpty()) { ui.toast("请至少选择一名成员"); return; }
                     draft.addressed(PERSON,chosen);
-                    showScope();
+                    changedAudience();
                 }).show();
     }
 
