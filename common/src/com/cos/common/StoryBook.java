@@ -91,6 +91,21 @@ public final class StoryBook {
         catch (JSONException bad) { return new JSONArray(); }
     }
 
+    boolean plotsActive() {
+        return PlotStore.enabled(prefs,id) && !PlotStore.raw(prefs,id).isEmpty();
+    }
+
+    JSONObject withScenes(JSONObject state,List<JSONObject> rows,Collection<String> members) {
+        if (!plotsActive()) return state;
+        StoryDay.Moment time=new StoryDay.Moment(StoryDay.normalize(state.optString(FIELDS[0])),
+                state.optString(FIELDS[1]),"",false);
+        PlotView active=PlotStore.view(prefs,id,rows,members,"",rows.size(),time);
+        if (active==null) return state;
+        JSONObject result=WorldState.merge(state,null);
+        active.apply(result);
+        return result;
+    }
+
     JSONObject current() {
         return WorldState.merge(timeline.optJSONObject(timeline.length() - 1), null);
     }

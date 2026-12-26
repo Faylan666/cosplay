@@ -208,7 +208,7 @@ final class PlotBoard {
     private int priority(String track) {
         Entry e=display(track);
         if (host.journal.paused(track) || host.snapshot.detached(e)) return 4;
-        if (e.closed()) return 3;
+        if (e.closed() || e.until.reached(now)) return 3;
         if ("待兑现".equals(e.state) && e.due.reached(now)) return 0;
         if (SCENE.equals(e.kind) && !e.due.reached(now)) return 2;
         return 1;
@@ -272,6 +272,8 @@ final class PlotBoard {
     }
 
     private String sceneState(Entry e) {
+        if (e.until.reached(now)) return "已结束";
+        if (PlotTime.UNKNOWN.equals(e.due.status(now)) || PlotTime.UNKNOWN.equals(e.until.status(now))) return "等待校时";
         if (!e.due.reached(now)) return "等待生效";
         if (!e.visible(host.present,"")) return "按各自时钟生效";
         if (!view.met(e)) return "等待条件";
@@ -295,7 +297,7 @@ final class PlotBoard {
                     detail.dismiss(); host.report(track,-1);
                 }));
             }
-            if (host.group) ui.button(box,"谁知道这件事？",false,() -> knowledge(track));
+            if (host.group) ui.button(box,SCENE.equals(e.kind)?"哪些成员受影响？":"谁知道这件事？",false,() -> knowledge(track));
             ui.button(box,paused?"恢复使用 / 管理":"停用 / 撤销 / 删除",false,() -> manage(detail,track));
         }
         List<Entry> chain=new ArrayList<>(player?host.journal.changes(track):view.changes(track));
@@ -313,6 +315,7 @@ final class PlotBoard {
             ui.text(card,PlotView.line(e,host.names,now),15,theme.ink,false);
             if (!player) continue;
             ui.note(card,host.scope(e.scope,e.to));
+            if (e.until!=PlotTime.NONE) ui.note(card,"结束于 "+e.until.label());
             if (!e.gate.isEmpty()) {
                 Entry gate=host.fact(e.gate);
                 ui.note(card,"还需要「"+DiaryMemory.excerpt(gate.subject.isEmpty()?gate.text:gate.subject,36)+"」达到「"+e.outcome+"」");
@@ -338,12 +341,12 @@ final class PlotBoard {
             Entry known=null;
             for (Entry e:host.journal.changes(track))
                 if (!host.snapshot.detached(e) && e.to.contains(uid) && !uid.equals(e.by)) known=e;
-            if (known==null) ui.note(card,"尚未知情");
+            if (known==null) ui.note(card,SCENE.equals(host.fact(track).kind)?"不在生效范围":"尚未知情");
             else {
-                ui.note(card,known.mode+" · "+(known.timestamp().isEmpty()?"未标日期":known.timestamp()));
+                ui.note(card,(SCENE.equals(known.kind)?"排程":known.mode)+" · "+(known.timestamp().isEmpty()?"未标日期":known.timestamp()));
                 ui.text(card,PlotView.line(known,host.names,now),15,theme.ink,false);
                 if (host.journal.paused(track)) ui.note(card,"已停用");
-                if (SCENE.equals(known.kind)) ui.note(card,"仅在该角色剧情时间到达后生效");
+                if (SCENE.equals(known.kind)) ui.note(card,"仅在该角色的剧情时间和条件均满足时生效");
             }
         }
         ui.dialogs.create().setTitle("各自知道什么").setView(ui.scroll(box)).setPositiveButton("返回",null).show();

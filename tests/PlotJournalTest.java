@@ -231,6 +231,83 @@ public final class PlotJournalTest {
         System.out.println("PASS scoped conditional world changes require witnessed progress and a known time");
     }
 
+    private StoryCalendar calendar(String uid,StoryDay.Moment now) throws Exception {
+        List<String> people=uid.isEmpty()?new ArrayList<>(party):Collections.singletonList(uid);
+        EventMemory index=EventMemory.scan(log,log.size(),people,uid,null,null);
+        StoryCalendar cal=new StoryCalendar(index,"[]",log,people,uid,null);
+        cal.plots(view(uid,log.size(),now));
+        return cal;
+    }
+
+    private void calendarScopes() throws Exception {
+        Draft a=draft(CLUE,"私密原话").addressed(PERSON,Collections.singleton("uid_a"));
+        a.day="第1天";
+        a.subject="不传递的原始标题";
+        Entry root=add(a,true);
+        Draft b=draft(CLUE,"蓝灯传闻").addressed(PERSON,Collections.singleton("uid_b"));
+        b.day="第3天";
+        b.mode=DOUBT;
+        b.by="uid_a";
+        b.via=root.id;
+        add(b,false);
+        Draft appointment=draft(PROMISE,"按时登船");
+        appointment.day="第2天";
+        appointment.due=PlotTime.parse("第5天","14:10");
+        add(appointment,true);
+        Draft scene=draft(SCENE,"渡船停航");
+        scene.day="第1天";
+        scene.due=PlotTime.parse("第6天","12:00");
+        add(scene,true);
+        StoryDay.Moment now=when("第4天","13:00");
+        StoryCalendar room=calendar("",now);
+        check(room.days.size()==2 && room.days.containsKey("第2天") && room.days.containsKey("第5天"),
+                "calendar did not separate knowing a promise from the appointment day");
+        check(!room.days.containsKey("第6天"),"future surprise in calendar");
+        StoryCalendar privateB=calendar("uid_b",now);
+        check(privateB.days.size()==3 && !privateB.days.containsKey("第1天"),"root leaked in calendar");
+        StoryCalendar.Item spoken=privateB.days.get("第3天").get(0);
+        has(spoken.progress,"阿岚","蓝灯传闻","尚未核实");
+        excludes(spoken.progress+spoken.label,"私密原话","原始标题","uid_a",root.id);
+        has(calendar("uid_a",now).days.get("第1天").get(0).progress,"私密原话");
+        has(calendar("",when("第6天","12:00")).days.get("第6天").get(0).progress,"渡船停航");
+        System.out.println("PASS calendar separates receipt, appointment, public projection and surprise dates");
+    }
+
+    private void limitedWindow() throws Exception {
+        Draft rain=draft(SCENE,"阵雨");
+        rain.due=PlotTime.parse("第2天","");
+        Entry first=add(rain,true);
+        Draft wind=draft(SCENE,"海上暴风");
+        wind.due=PlotTime.parse("第2天","23:45");
+        wind.until=wind.due.later(30);
+        Entry storm=add(wind,true);
+        check(storm.until.label().equals("第3天 00:15"),"cross midnight duration");
+        StoryDay.Moment[] moments={when("第2天","23:44"),when("第2天","23:45"),when("第3天","00:14"),
+                when("第3天","00:15"),when("第3天",""),when("第2天","23:50")};
+        for (int i=0;i<moments.length;i++) {
+            PlotView v=view("",0,moments[i]);
+            boolean active=i==1 || i==2 || i==5;
+            JSONObject state=new JSONObject().put("环境与天气","晴");
+            v.apply(state);
+            check((active?"海上暴风":"阵雨").equals(state.getString("环境与天气")),"window "+i);
+            check((v.known(storm.id)!=null)==active,"expired or future effect escaped time range");
+            check(v.known(first.id)!=null,"base scene lost");
+        }
+        wind.until=wind.due;
+        reject(()->add(wind,true));
+        wind.until=PlotTime.parse("2028-04-01","");
+        reject(()->add(wind,true));
+        wind.due=PlotTime.parse("第2天","");
+        wind.until=PlotTime.parse("第2天","00:00");
+        reject(()->add(wind,true));
+        wind.kind=CLUE;
+        wind.due=PlotTime.NONE;
+        reject(()->add(wind,true));
+        check("距离约定还剩1小时40分钟".equals(PlotTime.parse("第2天","19:00").until(
+                PlotTime.parse("第2天","17:20"))),"computed hours");
+        System.out.println("PASS temporary scenes revert, overlap, midnight, rewind, unknown hours and clock distance");
+    }
+
     private static void suggestions() throws Exception {
         PlotTime now=PlotTime.parse("2028-02-28","23:50");
         check(now.later(30).label().equals("2028-02-29 00:20"),"clock rollover");
@@ -248,6 +325,8 @@ public final class PlotJournalTest {
         new PlotJournalTest(false).world();
         new PlotJournalTest(true).transfer();
         new PlotJournalTest(true).conditional();
+        new PlotJournalTest(false).limitedWindow();
+        new PlotJournalTest(true).calendarScopes();
         suggestions();
     }
 }

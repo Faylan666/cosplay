@@ -9,10 +9,18 @@ final class StoryCalendar {
         final String label;
         final int diary;
         final EventMemory.Event event;
+        final String progress;
         Item(String label,int diary,EventMemory.Event event) {
             this.label=label;
             this.diary=diary;
             this.event=event;
+            this.progress="";
+        }
+        Item(String action,String details) {
+            label=action+" · "+DiaryMemory.excerpt(details,52);
+            diary=-1;
+            event=null;
+            progress=details;
         }
     }
 
@@ -47,6 +55,25 @@ final class StoryCalendar {
             if (!direct.isEmpty() && !direct.equals(ChatApi.string(d,"ownerId"))) continue;
             String author=ChatApi.string(d,"role");
             add(day,new Item(author+"日记 · "+DiaryMemory.excerpt(ChatApi.string(d,"content"),52),i,null));
+        }
+    }
+
+    // Keep the date of learning a fact separate from the appointment date.
+    // All labels are derived from the scoped view; never traverse to a private root.
+    void plots(PlotView view) {
+        if (view==null) return;
+        for (PlotJournal.Entry e:view.knownChanges()) {
+            String details=view.display(e);
+            if (PlotJournal.SCENE.equals(e.kind)) {
+                if (view.effective(e)) add(e.due.day,new Item("生效中",details));
+                continue;
+            }
+            boolean pending="待兑现".equals(e.state) && view.fact(e.track)==e && !e.due.day.isEmpty();
+            if (pending) add(e.due.day,new Item("约定日",details));
+            if (!pending || !e.due.day.equals(e.day)) {
+                String label=(e.time.isEmpty()?"":e.time+" ")+(e.record()?"记入":e.mode);
+                add(e.day,new Item(label,details));
+            }
         }
     }
 

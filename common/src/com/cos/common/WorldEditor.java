@@ -47,7 +47,8 @@ final class WorldEditor {
         TextView note = new TextView(context);
         note.setText("保存后写入本存档的剧情时间线，剧情日期会跟随明确的换日标记，手动改期从保存处生效。"
                 + (members == null ? "" : "群内所有成员共享，请勿填写私聊秘密。")
-                + "本机只从最近 120 条消息提取玩家原话，勾选后仍需保存。");
+                + "本机只从最近 120 条消息提取玩家原话，勾选后仍需保存。"
+                + (book.plotsActive()?"剧情簿中生效的场景会暂时覆盖同名字段，预览可查看叠加后的状态。":""));
         form.addView(note);
         action(form, "从聊天提取", this::suggest);
         if (book.timeline.length() > 1) action(form, "选择历史状态", this::history);
@@ -84,7 +85,7 @@ final class WorldEditor {
                 .setPositiveButton("保存状态", null).setNeutralButton("预览", null)
                 .setNegativeButton("取消", null).show();
         editor.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-            String text = describe(read());
+            String text = describe(book.withScenes(read(),log,members));
             dialogs.create().setTitle("保存后参与聊天的状态").setMessage(text.isEmpty() ? "尚未填写" : text)
                     .setPositiveButton("继续编辑", null).show();
         });

@@ -32,7 +32,7 @@ final class PlotJournal {
         String kind=CLUE, mode=RECORD, scope=SOLO;
         String subject="", text="", state="", holder="", place="", by="", via="";
         String day="", time="", gate="", outcome="";
-        PlotTime due=PlotTime.NONE;
+        PlotTime due=PlotTime.NONE, until=PlotTime.NONE;
         final Set<String> to=new LinkedHashSet<>();
         int line=-1; // original, zero-based message number, not an index in the visible slice
         String proof="";
@@ -75,6 +75,10 @@ final class PlotJournal {
                     put(e,"gate",gate);
                     put(e,"outcome",outcome);
                 }
+                if (until!=PlotTime.NONE) {
+                    put(e,"endDay",until.day);
+                    put(e,"endTime",until.time);
+                }
                 if (!due.day.isEmpty()) {
                     put(e,"due",due.day);
                     put(e,"hour",due.time);
@@ -92,7 +96,7 @@ final class PlotJournal {
         final String id, track, kind, mode, scope, text, subject, state, holder, place, by, via, day, time, gate, outcome;
         final Set<String> to;
         final int at, line;
-        final PlotTime due;
+        final PlotTime due, until;
 
         Entry(JSONObject object, boolean group) throws JSONException {
             data=object;
@@ -130,6 +134,10 @@ final class PlotJournal {
             outcome=field("outcome",20);
             require(gate.isEmpty()==outcome.isEmpty() && (gate.isEmpty() || SCENE.equals(kind)), "场景条件无效");
             due=PlotTime.parse(field("due",32),field("hour",16));
+            until=PlotTime.parse(field("endDay",32),field("endTime",16));
+            require(until==PlotTime.NONE || SCENE.equals(kind) && due.comparable(until)
+                    && due.compareTo(until)<0 && !(due.day.equals(until.day) && due.time.isEmpty() && until.time.equals("00:00")),
+                    "结束时间需要晚于开始时间，日期格式请保持一致");
             if (record()) {
                 require(Arrays.asList(states(kind)).contains(state),"请选择剧情进展");
                 require(by.isEmpty() && via.isEmpty(),"亲历记录不能包含转述人");
@@ -170,6 +178,12 @@ final class PlotJournal {
         boolean closed() {
             return record() && Arrays.asList("已完结","已放弃","已兑现","已失约","已取消","已消耗","已推翻").contains(state);
         }
+        // End points are exclusive. If the ending hour is unknown on the
+        // relevant day, there is no evidence that this scene is still active.
+        boolean inWindow(PlotTime now) {
+            return due.reached(now) && (until==PlotTime.NONE || PlotTime.FUTURE.equals(until.status(now)));
+        }
+
         String timestamp() { return (day+" "+time).trim(); }
 
         boolean visible(Collection<String> viewers,String direct) {

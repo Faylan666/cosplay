@@ -309,6 +309,35 @@ public class PlotIntegrationTest {
         assertFalse(paused.contains("这段是个人日记"));
     }
 
+    @Test public void temporaryWeatherRevertsAtTheChosenHour() throws Exception {
+        launch(false,false);
+        say("先留在这里。","");
+        call("showPlots",(Object)null);
+        AlertDialog board=dialog();
+        get(board,"安排未来的场景").performClick();
+        AlertDialog edit=dialog();
+        ((EditText)get(edit,"本次进展")).setText("半小时暴雨");
+        get(edit,"今天").performClick();
+        ((EditText)get(edit,"具体时刻（可选）")).setText("23:30");
+        get(edit,"持续到  ·  手动停用或被替代  ▾").performClick();
+        get(dialog(),"半小时").performClick();
+        assertEquals("2028-02-29",((EditText)get(dialog(),"结束日期")).getText().toString());
+        confirm();
+        edit.getButton(-1).performClick();
+        assertTrue(Shadows.shadowOf(dialog()).getMessage().toString().contains("2028-02-29 00:00"));
+        confirm();
+        assertTrue(call("buildChatBody",0).toString().contains("半小时暴雨"));
+        get(board,"推进时间").performClick();
+        choose(dialog(),0);
+        String preview=Shadows.shadowOf(dialog()).getMessage().toString();
+        assertTrue(preview,preview.contains("晴朗（恢复）"));
+        confirm();
+        String sent=call("buildChatBody",0).toString();
+        assertTrue(sent.contains("晴朗"));
+        assertFalse(sent.contains("半小时暴雨"));
+        assertFalse(prefs.getString("timeline_home","").contains("半小时暴雨"));
+    }
+
     @Test public void advanceOnlyAfterApproval() throws Exception {
         launch(false,false);
         say("夜深了。","");

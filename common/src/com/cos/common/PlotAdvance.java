@@ -55,10 +55,10 @@ final class PlotAdvance {
         PlotView common=host.view("");
         for (Entry e:host.journal.all()) {
             if (host.journal.paused(e.track) || host.snapshot.detached(e)
-                    || !e.visible(host.present,"") || !e.due.comparable(before)
-                    || e.due.compareTo(before)<=0) continue;
-            if (SCENE.equals(e.kind)?!common.met(e):!e.state.equals("待兑现") || common.latest(e.track)!=e) continue;
-            if (next==PlotTime.NONE || e.due.compareTo(next)<0) next=e.due;
+                    || !e.visible(host.present,"") || !e.due.comparable(before)) continue;
+            if (SCENE.equals(e.kind)?!common.met(e):!e.state.equals("待兑现") || common.fact(e.track)!=e) continue;
+            PlotTime when=e.due.compareTo(before)>0?e.due:common.effective(e)?e.until:PlotTime.NONE;
+            if (when!=PlotTime.NONE && (next==PlotTime.NONE || when.compareTo(next)<0)) next=when;
         }
         return next;
     }
@@ -97,8 +97,13 @@ final class PlotAdvance {
         note.append("\n");
         if (host.group) note.append("所有角色将共用这个新时间。下方只预览在场成员共同知道的内容。\n");
         if (PlotStore.enabled(host.prefs,host.id)) {
-            JSONObject changes=new JSONObject();
+            JSONObject changes=new JSONObject(), old=new JSONObject(), base=host.story.current();
+            host.view("").apply(old);
             future.apply(changes);
+            for (String field:SCENE_FIELDS) if (old.has(field) && !changes.has(field)) {
+                String restored=ChatApi.string(base,field);
+                StoryBook.put(changes,field,restored.isEmpty()?"恢复为未设置":restored+"（恢复）");
+            }
             if (changes.length()>0) note.append("\n生效的场景\n").append(StoryBook.describe(changes));
             List<Entry> due=future.due();
             if (!due.isEmpty()) {

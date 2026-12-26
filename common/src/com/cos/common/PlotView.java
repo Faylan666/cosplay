@@ -36,7 +36,7 @@ final class PlotView {
             Entry e=it.next();
             if (SCENE.equals(e.kind)) {
                 // Never include a future surprise (even its title or its existence).
-                if (!e.due.reached(now) || !met(e)) { it.remove(); continue; }
+                if (!e.inWindow(now) || !met(e)) { it.remove(); continue; }
                 Entry old=scene.get(e.state);
                 if (old==null || e.due.compareTo(old.due)>=0) scene.put(e.state,e);
             }
@@ -50,7 +50,11 @@ final class PlotView {
         return e.gate.isEmpty() || fact!=null && fact.state.equals(e.outcome);
     }
 
+    Entry fact(String track) { return witnessed.get(track); }
     boolean effective(Entry e) { return e==scene.get(e.state); }
+
+    List<Entry> knownChanges() { return Collections.unmodifiableList(visible); }
+    String display(Entry e) { return line(e,names,now); }
 
     Entry known(String id) {
         for (Entry e:visible) if (e.id.equals(id)) return e;

@@ -22,6 +22,7 @@ final class PlotEditor {
     private TextView audience, status, holder, speaker, trigger, resetNotice;
     private boolean inherited;
     private EditText title, text, place, date, hour;
+    private TextView ends;
 
     PlotEditor(PlotDialogs host,String track,String kind,String mode,int line) {
         this.host=host;
@@ -146,6 +147,7 @@ final class PlotEditor {
         text=ui.field(box,record?"本次进展":"接收人听到的话",hint(),draft.text,320,true);
         if (record && (PROMISE.equals(draft.kind) || SCENE.equals(draft.kind))) dates(box);
         if (SCENE.equals(draft.kind)) {
+            ends=ui.button(box,"持续到  ·  手动停用或被替代  ▾",false,this::setEnd);
             trigger=ui.button(box,"条件  ·  仅按时间  ▾",false,this::chooseTrigger);
             ui.note(box,"可再要求一条剧情达到指定状态。每个视角只按自己亲历的进展判断；听说、猜测和离场期间的变化不算。");
         }
@@ -205,6 +207,43 @@ final class PlotEditor {
             }
         }
         hour=ui.field(box,"具体时刻（可选）","21:30，留空表示全天",draft.due.time,16,false);
+    }
+
+    private void setEnd() {
+        LinearLayout box=ui.form();
+        ui.note(box,"到结束时间就恢复上一项仍在生效的场景，没有其他场景时恢复手动世界状态。结束时刻留空表示当天一开始就恢复。");
+        EditText day=ui.field(box,"结束日期","2028-03-19 或 第4天",draft.until.day,32,false);
+        EditText time=ui.field(box,"结束时刻（可选）","例如 06:30",draft.until.time,16,false);
+        PlotTime start=PlotTime.NONE;
+        try { start=PlotTime.parse(date.getText().toString(),hour.getText().toString()); }
+        catch (IllegalArgumentException ignored) { /* Validate all dates at preview. */ }
+        if (start!=PlotTime.NONE) {
+            LinearLayout row=ui.row(box);
+            String[] labels={"半小时","两小时","一天"};
+            int[] durations={30,120,1440};
+            for (int i=0;i<labels.length;i++) {
+                PlotTime finish=i==2?start.plus(1):start.later(durations[i]);
+                if (finish==PlotTime.NONE) continue;
+                ui.stretch(ui.button(row,labels[i],false,() -> {
+                    day.setText(finish.day);
+                    time.setText(finish.time);
+                }));
+            }
+        }
+        AlertDialog picker=ui.dialogs.create().setTitle("设置场景结束时间").setView(ui.scroll(box))
+                .setNeutralButton("不设结束",(d,w) -> until(PlotTime.NONE))
+                .setNegativeButton("取消",null).setPositiveButton("确定",null).show();
+        picker.getButton(-1).setOnClickListener(v -> {
+            try {
+                until(PlotTime.parse(day.getText().toString(),time.getText().toString()));
+                picker.dismiss();
+            } catch (IllegalArgumentException invalid) { ui.toast(invalid.getMessage()); }
+        });
+    }
+
+    private void until(PlotTime value) {
+        draft.until=value;
+        ends.setText("持续到  ·  "+(value==PlotTime.NONE?"手动停用或被替代":value.label())+"  ▾");
     }
 
     private void chooseTrigger() {
@@ -315,6 +354,7 @@ final class PlotEditor {
             String raw=host.journal.append(draft,track,host.rows);
             Entry next=new Entry(draft.freeze(track,host.rows.size()),host.group);
             String description=host.scope(next.scope,next.to)+"\n\n"+PlotView.line(next,host.names,clock);
+            if (next.until!=PlotTime.NONE) description+="\n\n在 "+next.until.label()+" 结束，自动恢复之前的场景。";
             if (!draft.gate.isEmpty()) description+="\n\n"+trigger.getText()+"。到时仍需满足条件，否则不会生效。";
             if (ROOM.equals(next.scope)) description+="\n\n这次写下的内容会用于这些成员的群聊和私聊。此后加入或此刻离场的成员不会自动获知。";
             if (!record) description+="\n\n不会附带原话、原来的标题或其他角色的版本。";
