@@ -12,7 +12,7 @@ public final class PlotStore {
     static String off(String id) { return "plotsOff_"+id; }
 
     public static SharedPreferences.Editor clear(SharedPreferences.Editor edit,String id) {
-        return edit.remove(key(id)).remove(off(id));
+        return edit.remove(key(id)).remove(off(id)).remove(PlotTrail.key(id));
     }
 
     static String raw(SharedPreferences prefs,String id) {
@@ -24,12 +24,25 @@ public final class PlotStore {
     }
 
     public static void inherit(SharedPreferences.Editor edit,String id,SharedPreferences prefs,String original) {
-        edit.putBoolean(off(id),!enabled(prefs,original));
+        edit.putBoolean(off(id),!enabled(prefs,original))
+                .putBoolean(PlotTrail.key(id),prefs.getBoolean(PlotTrail.key(original),false));
     }
 
     public static void prepare(SharedPreferences prefs,String id,boolean group,PagedChat rows) {
         String raw=raw(prefs,id);
         if (!raw.isEmpty() && enabled(prefs,id)) PlotSnapshot.read(raw,group,rows);
+    }
+
+    public static String replay(SharedPreferences prefs,String id,List<JSONObject> rows,List<String> viewers,
+                                String direct,int end,JSONArray timeline,int window) {
+        if (end<=0 || !enabled(prefs,id) || !prefs.getBoolean(PlotTrail.key(id),false)) return "";
+        JSONObject row=rows.get(end-1);
+        if (viewers!=null && !SceneAccess.visible(row,viewers,direct)) return "";
+        String query=StoryBook.player(row);
+        if (!PlotTrail.asks(query)) return "";
+        PlotTrail trail=PlotTrail.scan(rows,end,viewers,direct,timeline);
+        if (window<0 || rows instanceof PagedChat && ((PagedChat)rows).broken()) return "";
+        return trail.prompt(query,viewers==null?Collections.emptyMap():StoryBook.names(prefs,id),window);
     }
 
     static PlotView view(SharedPreferences prefs,String id,List<JSONObject> rows,
@@ -38,7 +51,7 @@ public final class PlotStore {
         if (raw.isEmpty() || !enabled(prefs,id)) return null;
         PlotSnapshot copy=PlotSnapshot.read(raw,viewers!=null,rows);
         if (copy.journal.size()==0 || rows instanceof PagedChat && ((PagedChat)rows).broken()) return null;
-        Map<String,String> names=viewers==null ? Collections.emptyMap() : new StoryBook(prefs,id).names();
+        Map<String,String> names=viewers==null ? Collections.emptyMap() : StoryBook.names(prefs,id);
         return new PlotView(copy,names,viewers,direct,end,moment);
     }
 

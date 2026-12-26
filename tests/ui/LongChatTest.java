@@ -33,6 +33,7 @@ public class LongChatTest {
         JSONArray rows = new JSONArray();
         for (int i = 0; i < n; i++) {
             String text = i % 1000 == 0 ? "次日早晨，我来到了车站。我们约定在码头见面。" : "候车厅里的旅客陆续登上列车。🌧 " + i;
+            if (i==1) text="我答应在金铃街给你修手表。";
             rows.put(new JSONObject().put("who", i % 2 == 0 ? "user" : "assistant").put("content", text));
         }
         return new JSONObject().put("format", "cos-archive").put("app", "cos").put("version", 1)
@@ -73,7 +74,10 @@ public class LongChatTest {
         long start = System.nanoTime();
         int[] done = {0};
         JSONObject base = new JSONObject();
-        log.prepareTurn(null, "", null, false, 24, true, true, copy -> RoleState.evaluate(base, copy, "林", false, false),
+        log.prepareTurn(null, "", null, false, 24, true, true, copy -> {
+                    RoleState.evaluate(base, copy, "林", false, false);
+                    PlotTrail.scan(copy,n,null,"",null);
+                },
                 () -> done[0]++, () -> fail("prepare"));
         long dispatch = System.nanoTime() - start;
         while (done[0] == 0 && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(180)) {
@@ -88,6 +92,7 @@ public class LongChatTest {
         assertNotNull(log.events);
         assertTrue(EventMemory.context(log,log,n,null,"",null,24,true,true).contains("码头"));
         assertSame(log.window.recap, StoryRecall.forTurn(log, log, n, 24));
+        assertTrue(PlotTrail.scan(log,n,null,"",null).prompt("你答应过什么？",Collections.emptyMap(),24).contains("金铃街"));
         assertEquals(1, log.pagesRead());
         System.out.println(n + " rows, dispatch us=" + dispatch / 1000 + ", ready ms="
                 + (System.nanoTime()-start)/1000000 + ", sampled JVM heap MiB export/import=" + Arrays.toString(peak));

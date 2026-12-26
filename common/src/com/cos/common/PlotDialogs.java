@@ -191,7 +191,13 @@ public final class PlotDialogs {
         ui.pick("本机候选 · 确认后才记入",labels,i -> fromMessage(choices.get(i)));
     }
 
-    private void fromMessage(int line) {
+    boolean exclude(int index, boolean skip) {
+        boolean saved=navigator.excludeReplay(index,skip);
+        if (saved) ui.toast(skip?"已从旧话召回排除，原消息和其他记忆仍保留":"已恢复旧话召回资格");
+        return saved;
+    }
+
+    void fromMessage(int line) {
         if (!current()) return;
         JSONObject message=rows.get(line);
         String content=ChatApi.string(message,"content");

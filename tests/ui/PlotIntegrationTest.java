@@ -75,7 +75,9 @@ public class PlotIntegrationTest {
     }
 
     private static View find(View v,String value) {
-        if (value.equals(v.getContentDescription()) || v instanceof TextView && (v.isClickable() || value.equals("风暴计划")) && value.contentEquals(((TextView)v).getText())) return v;
+        if (value.equals(v.getContentDescription()) || v instanceof TextView
+                && !(v instanceof EditText) && value.contentEquals(((TextView)v).getText())
+                && (v.isClickable() || v.getParent() instanceof View && ((View)v.getParent()).isClickable())) return v;
         if (v instanceof ViewGroup) {
             ViewGroup group=(ViewGroup)v;
             for (int i=0;i<group.getChildCount();i++) {
@@ -227,7 +229,7 @@ public class PlotIntegrationTest {
         d.text="航标灯熄灭";
         add(d,"");
         String original=prefs.getString("timeline_home","");
-        call("showPlots",new Object[]{null});
+        call("showPlots",(Object)null);
         AlertDialog home=dialog();
         get(home,"推进时间").performClick();
         choose(dialog(),1);
@@ -246,6 +248,32 @@ public class PlotIntegrationTest {
         String next=call("buildChatBody",0).toString();
         assertTrue(next.contains("航标灯熄灭"));
         assertTrue(next.contains("2028-02-29"));
+    }
+
+    @Test public void replayOptInAndPerQuoteExclusion() throws Exception {
+        launch(true,true);
+        JSONObject quote=ReplyChoices.line("assistant","林舟","我答应把漂流瓶给你。").put("speakerId","a-1");
+        SceneAccess.stamp(quote,new JSONArray().put("a-1"),"a-1");
+        rows.add(quote);
+        for (int i=0;i<30;i++) say("好。","a-1");
+        say("你答应过什么？","a-1");
+        assertFalse(call("buildSpeakerBody",cast.get(0),cast).toString().contains("漂流瓶"));
+        call("showPlots",(Object)null);
+        AlertDialog home=dialog();
+        get(home,"玩家视角 · 全部记录  ▾").performClick();
+        choose(dialog(),2);
+        get(home,"回放").performClick();
+        AlertDialog quotes=dialog();
+        get(quotes,"旧话召回 · 已关闭").performClick();
+        confirm();
+        assertTrue(call("buildSpeakerBody",cast.get(0),cast).toString().contains("漂流瓶"));
+        ((View)get(quotes,"我答应把漂流瓶给你。").getParent()).performClick();
+        dialog().getButton(-2).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(quote.optBoolean("trailOmit"));
+        assertFalse(call("buildSpeakerBody",cast.get(0),cast).toString().contains("漂流瓶"));
+        say("你答应过什么？","");
+        assertFalse(call("buildStageBody",cast).toString().contains("漂流瓶"));
     }
 
     @Test public void forkRoundTripAndDisabledOnImport() throws Exception {

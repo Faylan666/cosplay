@@ -1589,10 +1589,13 @@ public class MainActivity extends Activity {
             final Role chosen = speaker;
             final int cursor = nextCursor;
             setSending(true);
-            ((PagedChat) log).prepareTurn(viewers, target, chatStore.story(aid).dateTimeline(),
+            JSONArray dates=chatStore.story(aid).dateTimeline();
+            int cutoff=alternate?ReplyChoices.player(log)+1:log.size();
+            ((PagedChat) log).prepareTurn(viewers, target, dates,
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(aid), false), copy -> {
                 PlotStore.prepare(prefs,aid,true,copy);
+                PlotStore.replay(prefs,aid,copy,viewers,target,cutoff,dates,-1);
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
                 for (int i = 0; i < names.size(); i++)
                     GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
@@ -1954,6 +1957,7 @@ public class MainActivity extends Activity {
         sys.put("content", extraSystem + ReplyStyle.guidance(visible, end, true)
                 + EventMemory.context(log, visible, until, chatViewers(), direct, book.dateTimeline(), historyWindow(),
                     prefs.getBoolean(StoryRecall.ENABLED, false), prefs.getBoolean(EventMemory.key(archName()), false))
+                + PlotStore.replay(prefs,archName(),log,chatViewers(),direct,until,book.dateTimeline(),historyWindow())
                 + book.turnContext(visible,generatingChoice,direct,moment,log,chatViewers(),until,new ChatTuning(prefs).plotBudget())
                 + ChatPerspective.groupKnowledge(!direct.isEmpty()));
         msgs.put(sys);

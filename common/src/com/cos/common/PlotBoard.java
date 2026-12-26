@@ -35,6 +35,8 @@ final class PlotBoard {
         LinearLayout root=ui.form();
         LinearLayout header=ui.row(root);
         ui.stretch(ui.text(header,"剧情簿",23,theme.ink,true));
+        ui.button(header,"回放",false,() -> new PlotReplay(host,direct,this::dismiss).open())
+                .setBackground(theme.tap(null,14));
         options=ui.button(header,"设置",false,this::options);
         options.setBackground(theme.tap(null,14));
         ui.button(header,"关闭",false,this::dismiss).setBackground(theme.tap(null,14));

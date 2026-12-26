@@ -933,11 +933,14 @@ public class MainActivity extends Activity {
             JSONObject base = relation(slotIndex);
             String name = slotName(slotIndex);
             setSending(true);
-            ((PagedChat) history).prepareTurn(null, "", chatStore.story(sid).dateTimeline(),
+            JSONArray dates=chatStore.story(sid).dateTimeline();
+            int cutoff=alternate?ReplyChoices.player(history)+1:history.size();
+            ((PagedChat) history).prepareTurn(null, "", dates,
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
                     prefs.getBoolean(EventMemory.key(sid), false),
                     copy -> {
                         PlotStore.prepare(prefs,sid,false,copy);
+                        PlotStore.replay(prefs,sid,copy,null,"",cutoff,dates,-1);
                         RoleState.evaluate(base, copy, name, false, alternate);
                     },
                     () -> {
@@ -1054,6 +1057,7 @@ public class MainActivity extends Activity {
             sysBuf.append(RoleState.evaluate(relation(slotIndex), history, mainName, false, generatingChoice).prompt(mainName));
             sysBuf.append(ReplyStyle.guidance(history, end, false));
             sysBuf.append(ChatPerspective.ROLE_RULES).append(ChatPerspective.pace(prefs.getInt("pace", 1))).append(ChatPerspective.NARRATION_RULES);
+            sysBuf.append(PlotStore.replay(prefs,slotId(slotIndex),history,null,"",end,book.dateTimeline(),historyWindow()));
             sysBuf.append(book.turnContext(history,generatingChoice,"",moment,history,null,end,new ChatTuning(prefs).plotBudget()));
             sys.put("content", sysBuf.toString());
             msgs.put(sys);

@@ -232,6 +232,20 @@ public final class ChatNavigator {
         }
     }
 
+    boolean excludeReplay(int index,boolean skip) {
+        JSONObject row=messages.get(index);
+        Object before=row.opt(PlotTrail.OMIT);
+        try {
+            row.put(PlotTrail.OMIT,skip?Boolean.TRUE:null);
+            save.changed(row);
+            return true;
+        } catch (JSONException | RuntimeException bad) {
+            StoryBook.put(row,PlotTrail.OMIT,before);
+            Toast.makeText(scroll.getContext(),"保存失败，请检查可用空间",Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
     void showSource(int index) {
         if (index < 0 || index >= messages.size()) return;
         reset();

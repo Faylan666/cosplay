@@ -52,7 +52,11 @@ public final class StoryBook {
     }
 
     private JSONArray read(String key) {
-        try { return new JSONArray(prefs.getString(key + "_" + id, "[]")); }
+        return read(prefs,key + "_" + id);
+    }
+
+    private static JSONArray read(SharedPreferences prefs,String key) {
+        try { return new JSONArray(prefs.getString(key, "[]")); }
         catch (JSONException bad) { return new JSONArray(); }
     }
 
@@ -77,9 +81,11 @@ public final class StoryBook {
         return put(item, "locked", locked);
     }
 
-    Map<String,String> names() {
+    Map<String,String> names() { return names(prefs,id); }
+
+    static Map<String,String> names(SharedPreferences prefs,String id) {
         Map<String,String> names = new LinkedHashMap<>();
-        JSONArray cast = read("cast");
+        JSONArray cast = read(prefs,"cast_"+id);
         for (int i=0; i<cast.length(); i++) {
             JSONObject member = cast.optJSONObject(i);
             if (member == null) continue;
