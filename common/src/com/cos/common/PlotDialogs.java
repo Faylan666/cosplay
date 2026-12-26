@@ -66,6 +66,7 @@ public final class PlotDialogs {
 
     public void open(JSONObject message) {
         if (!current()) return;
+        ui.closeKeyboard();
         int line=message==null?-1:rows.indexOf(message);
         if (message!=null && line<0) { ui.toast("原话已变化"); return; }
         load("",() -> {

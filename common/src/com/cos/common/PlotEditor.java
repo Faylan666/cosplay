@@ -19,7 +19,7 @@ final class PlotEditor {
     private final PlotTime clock;
     private final List<String> eligible=new ArrayList<>();
     private final Map<String,Entry> senders=new LinkedHashMap<>();
-    private TextView audience, status, holder, speaker;
+    private TextView audience, status, holder, speaker, trigger;
     private EditText title, text, place, date, hour;
 
     PlotEditor(PlotDialogs host,String track,String kind,String mode,int line) {
@@ -113,6 +113,10 @@ final class PlotEditor {
         }
         text=ui.field(box,record?"本次进展":"接收人听到的话",hint(),draft.text,320,true);
         if (record && (PROMISE.equals(draft.kind) || SCENE.equals(draft.kind))) dates(box);
+        if (SCENE.equals(draft.kind)) {
+            trigger=ui.button(box,"条件  ·  仅按时间  ▾",false,this::chooseTrigger);
+            ui.note(box,"可再要求一条剧情达到指定状态。每个视角只按自己亲历的进展判断；听说、猜测和离场期间的变化不算。");
+        }
         if (!PlotStore.enabled(host.prefs,host.id)) ui.note(box,"本存档暂不带入聊天和日记。");
         AlertDialog editor=ui.dialogs.create().setTitle(heading).setView(ui.scroll(box))
                 .setNegativeButton("取消",null).setPositiveButton("核对",null).show();
@@ -169,6 +173,33 @@ final class PlotEditor {
             }
         }
         hour=ui.field(box,"具体时刻（可选）","21:30，留空表示全天",draft.due.time,16,false);
+    }
+
+    private void chooseTrigger() {
+        List<String> ids=new ArrayList<>(),labels=new ArrayList<>();
+        labels.add("仅按时间");
+        for (String track:host.journal.tracks()) {
+            Entry e=host.fact(track);
+            if (SCENE.equals(e.kind) || SELF.equals(e.scope) || host.journal.paused(track) || host.snapshot.detached(e))
+                continue;
+            ids.add(track);
+            labels.add(e.kind+" · "+DiaryMemory.excerpt(e.subject.isEmpty()?e.text:e.subject,32));
+        }
+        if (ids.isEmpty()) { ui.toast("可先创建角色知情的约定、物品、剧情线或线索"); return; }
+        ui.pick("还需要哪件事？",labels.toArray(new String[0]),i -> {
+            if (i==0) {
+                draft.gate=draft.outcome="";
+                trigger.setText("条件  ·  仅按时间  ▾");
+                return;
+            }
+            String id=ids.get(i-1);
+            String[] outcomes=states(host.fact(id).kind);
+            ui.pick("需要达到的状态",outcomes,j -> {
+                draft.gate=id;
+                draft.outcome=outcomes[j];
+                trigger.setText("条件  ·  "+labels.get(i)+" → "+draft.outcome+"  ▾");
+            });
+        });
     }
 
     private void chooseSpeaker() {
@@ -252,6 +283,7 @@ final class PlotEditor {
             String raw=host.journal.append(draft,track,host.rows);
             Entry next=new Entry(draft.freeze(track,host.rows.size()),host.group);
             String description=host.scope(next.scope,next.to)+"\n\n"+PlotView.line(next,host.names,clock);
+            if (!draft.gate.isEmpty()) description+="\n\n"+trigger.getText()+"。到时仍需满足条件，否则不会生效。";
             if (ROOM.equals(next.scope)) description+="\n\n这次写下的内容会用于这些成员的群聊和私聊。此后加入或此刻离场的成员不会自动获知。";
             if (!record) description+="\n\n不会附带原话、原来的标题或其他角色的版本。";
             if (previous!=null && record && (!next.scope.equals(previous.scope) || !next.to.equals(previous.to)))

@@ -15,6 +15,7 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
     private final TextView plots;
     private String archive;
     private int request;
+    private String fullLabel="", secondLine="";
 
     public StoryBar(LinearLayout root, SharedPreferences prefs, List<JSONObject> rows,
                     Runnable refresh, Runnable editor, int color) {
@@ -48,12 +49,12 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         plots.setTextColor(theme.accent);
         plots.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         plots.setMinHeight(theme.dp(44));
-        plots.setPadding(theme.dp(12),0,theme.dp(12),0);
         plots.setCompoundDrawablesRelative(new NavIcon("剧情簿",theme.accent,theme.dp(17)),null,null,null);
         plots.setCompoundDrawablePadding(theme.dp(5));
         plots.setText("剧情簿");
         plots.setBackground(theme.tap(new android.graphics.drawable.InsetDrawable(
                 theme.pill(theme.field,16),0,theme.dp(6),0,theme.dp(6)),16));
+        plots.setPadding(theme.dp(11),0,theme.dp(11),0);
         ((LinearLayout.LayoutParams)plots.getLayoutParams()).rightMargin=theme.dp(12);
         plots.setVisibility(VISIBLE);
         plots.setOnClickListener(v -> open.run());
@@ -90,6 +91,7 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         // Clear old details before a cold load or a change of audience.
         rail.setVisibility(VISIBLE);
         setVisibility(VISIBLE);
+        fullLabel="";
         setText("正在读取剧情时间…");
         plots.setText("剧情簿");
         StoryBook book=new StoryBook(prefs,id);
@@ -124,12 +126,28 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         }, () -> { if (ticket==request) setText("暂时无法读取剧情时间"); });
     }
 
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
+        super.onSizeChanged(w,h,oldw,oldh);
+        if (w!=oldw && !fullLabel.isEmpty()) fitLabel(w);
+    }
+
+    private void fitLabel(int width) {
+        int space=width-getCompoundPaddingLeft()-getCompoundPaddingRight();
+        String text=fullLabel;
+        if (!secondLine.isEmpty() && space>0 && getPaint().measureText(text)>space) {
+            String separator="  ·  ";
+            int at=text.lastIndexOf(separator+secondLine);
+            if (at>0) text=text.substring(0,at)+"\n"+text.substring(at+separator.length());
+        }
+        if (!text.contentEquals(getText())) setText(text);
+    }
+
     private void show(StoryDay.Moment now,JSONObject state,List<String> viewers) {
         PlotView view=PlotStore.view(prefs,archive,rows,viewers,"",rows.size(),now);
         if (view!=null) {
             view.apply(state);
             int n=view.dueCount();
-            if (n>0) plots.setText("剧情簿 · "+n);
+            if (n>0) plots.setText("剧情簿 · "+n+" 到期");
         }
         StringBuilder label=new StringBuilder();
         for (String part : new String[]{now.day,now.displayTime(),state.optString("所在地点"),state.optString("环境与天气")}) {
@@ -139,7 +157,10 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         }
         if (label.length()==0) label.append("点按设置剧情时间与地点");
         if (!now.warning.isEmpty()) label.insert(0,"⚠ "+now.warning+"，点按修正\n");
-        setText(label.toString());
+        fullLabel=label.toString();
+        String place=state.optString("所在地点"), weather=state.optString("环境与天气");
+        secondLine=now.warning.isEmpty()?DiaryMemory.excerpt(place.isEmpty()?weather:place,24).replace('\n',' '):"";
+        fitLabel(getWidth());
         setVisibility(VISIBLE);
     }
 }

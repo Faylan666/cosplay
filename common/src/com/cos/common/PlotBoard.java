@@ -36,16 +36,14 @@ final class PlotBoard {
         LinearLayout header=ui.row(root);
         ui.stretch(ui.text(header,"剧情簿",23,theme.ink,true));
         options=ui.button(header,"设置",false,this::options);
-        ui.button(header,"关闭",false,this::dismiss);
+        options.setBackground(theme.tap(null,14));
+        ui.button(header,"关闭",false,this::dismiss).setBackground(theme.tap(null,14));
         LinearLayout row=ui.row(root);
         perspective=ui.single(ui.button(row,"",false,this::perspectives));
         ui.stretch(perspective);
         ui.button(row,"查找",false,this::search);
-        HorizontalScrollView tabs=new HorizontalScrollView(ui.owner);
-        tabs.setHorizontalScrollBarEnabled(false);
-        filters=new LinearLayout(ui.owner);
-        tabs.addView(filters);
-        root.addView(tabs,-1,-2);
+        filters=ui.row(root);
+        filters.setGravity(Gravity.CENTER_VERTICAL);
         body=ui.column();
         body.setPadding(0,0,0,ui.dp(12));
         scroll=ui.scroll(body);
@@ -163,7 +161,7 @@ final class PlotBoard {
         options.setText(enabled?"设置":"已暂停");
         filters.removeAllViews();
         for (String kind:new String[]{"",ARC,PROMISE,ITEM,CLUE,SCENE}) {
-            ui.button(filters,kind.isEmpty()?"全部":kind,filter.equals(kind),() -> { filter=kind; refresh(); });
+            ui.filter(filters,kind.isEmpty()?"全部":SCENE.equals(kind)?"场景":kind,filter.equals(kind),() -> { filter=kind; refresh(); });
         }
         toolbar.removeAllViews();
         if (player) {
@@ -224,11 +222,20 @@ final class PlotBoard {
             if (p==0) due++;
             if (p<3) active++;
         }
-        ui.text(card,day,18,theme.accent,true);
+        LinearLayout title=ui.row(card);
+        ui.stretch(ui.text(title,day,17,theme.accent,true));
+        if (player) {
+            TextView advance=ui.button(title,now==PlotTime.NONE?"设置时间":"推进时间",false,
+                    () -> new PlotAdvance(host,this::dismiss).open());
+            advance.setBackground(theme.tap(theme.pill(theme.card,12),12));
+        }
         ui.note(card,matches.size()+" 项记录    "+active+" 项跟进中    "+due+" 项到期");
         if (player) {
             card.setOnClickListener(v -> { dismiss(); host.world.run(); });
-            ui.note(card,"点按调整时钟和世界状态  ›");
+            JSONObject state=host.story.current();
+            if (PlotStore.enabled(host.prefs,host.id)) view.apply(state);
+            String place=(state.optString("所在地点")+"  "+state.optString("环境与天气")).trim();
+            ui.single(ui.note(card,(place.isEmpty()?"调整世界状态":place)+"  ›"));
         } else ui.note(card,"只展示当前能知道的版本。点按记录可回看获知过程。");
     }
 
@@ -250,7 +257,7 @@ final class PlotBoard {
             if (player) {
                 int count=host.journal.changes(track).size();
                 String last=host.scope(e.scope,e.to);
-                if (SCENE.equals(e.kind)) last=(e.due.reached(now)?"已到生效时间":"等待生效")+" · "+last;
+                if (SCENE.equals(e.kind)) last=sceneState(e)+" · "+last;
                 ui.single(ui.note(box,(count>1?count+" 次记录  ·  ":"")+last));
             }
             box.setFocusable(true);
@@ -260,6 +267,13 @@ final class PlotBoard {
             body.removeViewAt(body.getChildCount()-1);
             more();
         });
+    }
+
+    private String sceneState(Entry e) {
+        if (!e.due.reached(now)) return "等待生效";
+        if (!e.visible(host.present,"")) return "按各自时钟生效";
+        if (!view.met(e)) return "等待条件";
+        return view.effective(e)?"生效中":"已被替代";
     }
 
     private void detail(String track) {
@@ -297,6 +311,10 @@ final class PlotBoard {
             ui.text(card,PlotView.line(e,host.names,now),15,theme.ink,false);
             if (!player) continue;
             ui.note(card,host.scope(e.scope,e.to));
+            if (!e.gate.isEmpty()) {
+                Entry gate=host.fact(e.gate);
+                ui.note(card,"还需要「"+DiaryMemory.excerpt(gate.subject.isEmpty()?gate.text:gate.subject,36)+"」达到「"+e.outcome+"」");
+            }
             ui.note(card,e.at==0?"开篇记录":"记于第 "+e.at+" 条消息之后");
             if (host.snapshot.detached(e)) ui.note(card,"来源已变化，暂停带入");
             else if (e.line>=0) ui.button(card,"跳到第 "+(e.line+1)+" 条原话",false,() -> {
@@ -338,6 +356,8 @@ final class PlotBoard {
             boolean delete=i==choices.length-1;
             String message=i==0?"保留记录与来源。只影响之后的模型请求和场景状态。":
                     "不会删除聊天、独立保存的记忆或日记。此操作无法恢复。";
+            int linked=host.journal.dependents(track);
+            if (delete && linked>0) message="同时删除依赖这条剧情的 "+linked+" 项场景排程。"+message;
             ui.confirm(choices[i]+"？",message,"确定",() -> {
                 detail.dismiss();
                 String next=delete?host.journal.delete(track):i==0?host.journal.toggle(track):host.journal.undo(track);

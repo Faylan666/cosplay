@@ -192,9 +192,62 @@ public final class PlotJournalTest {
         reject(()->book().append(item,track,log));
         System.out.println("PASS item ownership diverges between groups without exposing a private handoff");
     }
+    private void conditional() throws Exception {
+        player("【第1天】","");
+        Draft arc=draft(ARC,"寻找最后一张海图");
+        Entry start=add(arc,true);
+        Draft effect=draft(SCENE,"暗礁旁亮起三盏灯");
+        effect.state="当前事件";
+        effect.due=PlotTime.parse("第2天","18:00");
+        effect.gate=start.id;
+        effect.outcome="已完结";
+        Entry schedule=add(effect,true);
+        StoryDay.Moment early=when("第2天","17:59"),late=when("第2天","18:05");
+        check(view("",1,late).latest(schedule.id)==null,"future knowledge without completed arc");
+        player("找到了","uid_a");
+        track=start.id;
+        arc.state="已完结";
+        arc.text="从书房找到了海图";
+        arc.addressed(PERSON,Collections.singleton("uid_a"));
+        add(arc,false);
+        check(view("uid_a",2,early).latest(schedule.id)==null,"future revealed");
+        check(view("uid_a",2,late).latest(schedule.id)!=null,"condition should activate privately");
+        check(view("uid_b",2,late).latest(schedule.id)==null,"inferred a private completion");
+        check(view("",2,late).latest(schedule.id)==null,"group inferred a private completion");
+        Draft rumor=draft(ARC,"听说海图找到了");
+        rumor.mode=DOUBT;
+        add(rumor,false);
+        check(view("",2,late).latest(schedule.id)==null,"a rumour triggered the world");
+        arc.addressed(ROOM,party);
+        add(arc,false);
+        JSONObject world=new JSONObject();
+        view("",2,late).apply(world);
+        has(world.toString(),"暗礁旁亮起三盏灯");
+        raw=book().undo(start.id);
+        check(view("",2,late).latest(schedule.id)==null,"undo did not untrigger the effect");
+        check(book().dependents(start.id)==1,"wrong dependent count");
+        raw=book().delete(start.id);
+        check(book().size()==0,"orphaned condition");
+        System.out.println("PASS scoped conditional world changes require witnessed progress and a known time");
+    }
+
+    private static void suggestions() throws Exception {
+        PlotTime now=PlotTime.parse("2028-02-28","23:50");
+        check(now.later(30).label().equals("2028-02-29 00:20"),"clock rollover");
+        check(PlotTime.parse("第3天","").later(30)==PlotTime.NONE,"invented an hour");
+        check(PlotHints.due("我们约好明晚七点见",now).label().equals("2028-02-29 19:00"),"missed 明晚");
+        check(PlotHints.due("下周同一时间再来",now).label().equals("2028-03-06 23:50"),"next week");
+        check(PlotHints.due("明天还是后天",now)==PlotTime.NONE,"ambiguous date");
+        check(PlotHints.kind("如果我答应你的要求呢？").isEmpty(),"hypothetical commitment");
+        check(PlotHints.kind("我的银行卡密码是一条线索").isEmpty(),"sensitive");
+        check(ITEM.equals(PlotHints.kind("我把纸条交给你。")),"handoff");
+    }
+
     public static void main(String[] args) throws Exception {
         new PlotJournalTest(true).mystery();
         new PlotJournalTest(false).world();
         new PlotJournalTest(true).transfer();
+        new PlotJournalTest(true).conditional();
+        suggestions();
     }
 }

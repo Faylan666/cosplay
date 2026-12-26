@@ -133,7 +133,7 @@ public class PlotIntegrationTest {
         call("refreshClock");
         String clock=((StoryBar)field("storyBar")).getText().toString();
         assertTrue(clock,clock.contains("跑道起雾"));
-        assertNotNull(find(app.getWindow().getDecorView(),"剧情簿 · 1"));
+        assertNotNull(find(app.getWindow().getDecorView(),"剧情簿 · 1 到期"));
         JSONObject later=(JSONObject)call("buildChatBody",0);
         assertTrue(later.toString().contains("跑道起雾"));
         assertFalse(later.toString().contains("晴朗"));
@@ -216,6 +216,36 @@ public class PlotIntegrationTest {
         String paused=call("buildSpeakerBody",cast.get(1),cast).toString();
         assertFalse(paused.contains(d.text));
         assertFalse(paused.contains("这段是个人日记"));
+    }
+
+    @Test public void advanceOnlyAfterApproval() throws Exception {
+        launch(false,false);
+        say("夜深了。","");
+        Draft d=new Draft();
+        d.kind=SCENE;
+        d.due=PlotTime.parse("2028-02-29","00:10");
+        d.text="航标灯熄灭";
+        add(d,"");
+        String original=prefs.getString("timeline_home","");
+        call("showPlots",new Object[]{null});
+        AlertDialog home=dialog();
+        get(home,"推进时间").performClick();
+        choose(dialog(),1);
+        assertTrue(Shadows.shadowOf(dialog()).getMessage().toString().contains("航标灯熄灭"));
+        assertEquals(original,prefs.getString("timeline_home",""));
+        dialog().getButton(-2).performClick();
+        assertEquals(original,prefs.getString("timeline_home",""));
+        get(home,"推进时间").performClick();
+        choose(dialog(),1);
+        confirm();
+        assertEquals(1,rows.size());
+        JSONArray nodes=new JSONArray(prefs.getString("timeline_home",""));
+        assertEquals(2,nodes.length());
+        assertEquals("01:30",nodes.getJSONObject(1).getString("剧情时间"));
+        assertFalse(nodes.toString().contains("航标灯"));
+        String next=call("buildChatBody",0).toString();
+        assertTrue(next.contains("航标灯熄灭"));
+        assertTrue(next.contains("2028-02-29"));
     }
 
     @Test public void forkRoundTripAndDisabledOnImport() throws Exception {

@@ -21,6 +21,15 @@ final class PlotWidgets {
     int dp(float n) { return theme.dp(n); }
     void toast(String text) { Toast.makeText(owner,text,Toast.LENGTH_SHORT).show(); }
 
+    void closeKeyboard() {
+        View v=owner.getCurrentFocus();
+        if (v!=null) {
+            android.view.inputmethod.InputMethodManager manager=(android.view.inputmethod.InputMethodManager)
+                    owner.getSystemService(Activity.INPUT_METHOD_SERVICE);
+            if (manager!=null) manager.hideSoftInputFromWindow(v.getWindowToken(),0);
+        }
+    }
+
     LinearLayout column() {
         LinearLayout box=new LinearLayout(owner);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -30,6 +39,7 @@ final class PlotWidgets {
     LinearLayout row(LinearLayout box) {
         LinearLayout line=new LinearLayout(owner);
         line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setBaselineAligned(false);
         box.addView(line,-1,-2);
         return line;
     }
@@ -71,7 +81,8 @@ final class PlotWidgets {
         LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(
                 box.getOrientation()==LinearLayout.VERTICAL?-1:-2,-2);
         if (box.getOrientation()==LinearLayout.HORIZONTAL && box.getChildCount()>1) layout.leftMargin=dp(6);
-        layout.topMargin=dp(5);
+        layout.topMargin=dp(4);
+        if (box.getOrientation()==LinearLayout.HORIZONTAL) layout.bottomMargin=layout.topMargin;
         v.setLayoutParams(layout);
         return v;
     }
@@ -81,6 +92,21 @@ final class PlotWidgets {
         p.width=0;
         p.weight=1;
         v.setLayoutParams(p);
+    }
+
+    void filter(LinearLayout box,String label,boolean selected,Runnable click) {
+        TextView v=button(box,label,selected,click);
+        v.setTextSize(13);
+        v.setPadding(dp(1),dp(4),dp(1),dp(4));
+        v.setMinHeight(dp(40));
+        if (!selected) {
+            v.setTextColor(theme.muted);
+            v.setBackground(theme.tap(theme.pill(theme.card,12),12));
+        }
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,label.length());
+        lp.topMargin=lp.bottomMargin=dp(3);
+        lp.leftMargin=box.getChildCount()==1?0:dp(3);
+        v.setLayoutParams(lp);
     }
 
     TextView single(TextView v) {

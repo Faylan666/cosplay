@@ -41,6 +41,13 @@ final class PlotTime implements Comparable<PlotTime> {
         catch (IllegalArgumentException overflow) { return NONE; }
     }
 
+    PlotTime later(int amount) {
+        if (amount<0 || amount>24*60 || minute<0) return NONE;
+        int target=minute+amount;
+        PlotTime date=plus(target/1440);
+        return date==NONE?NONE:new PlotTime(date.day,StoryDay.format(target));
+    }
+
     String label() { return time.isEmpty() ? day : day+" "+time; }
 
     boolean comparable(PlotTime other) {

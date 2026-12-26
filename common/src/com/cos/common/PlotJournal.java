@@ -31,7 +31,7 @@ final class PlotJournal {
     static final class Draft {
         String kind=CLUE, mode=RECORD, scope=SOLO;
         String subject="", text="", state="", holder="", place="", by="", via="";
-        String day="", time="";
+        String day="", time="", gate="", outcome="";
         PlotTime due=PlotTime.NONE;
         final Set<String> to=new LinkedHashSet<>();
         int line=-1; // original, zero-based message number, not an index in the visible slice
@@ -71,6 +71,10 @@ final class PlotJournal {
                 put(e,"state",state.isEmpty()?states(kind)[0]:state);
                 if (!holder.isEmpty()) put(e,"holder",holder);
                 if (!place.trim().isEmpty()) put(e,"place",place.trim());
+                if (!gate.isEmpty()) {
+                    put(e,"gate",gate);
+                    put(e,"outcome",outcome);
+                }
                 if (!due.day.isEmpty()) {
                     put(e,"due",due.day);
                     put(e,"hour",due.time);
@@ -85,7 +89,7 @@ final class PlotJournal {
 
     static final class Entry {
         private final JSONObject data;
-        final String id, track, kind, mode, scope, text, subject, state, holder, place, by, via, day, time;
+        final String id, track, kind, mode, scope, text, subject, state, holder, place, by, via, day, time, gate, outcome;
         final Set<String> to;
         final int at, line;
         final PlotTime due;
@@ -122,6 +126,9 @@ final class PlotJournal {
             place=field("place",60);
             by=field("by",128);
             via=field("via",80);
+            gate=field("gate",80);
+            outcome=field("outcome",20);
+            require(gate.isEmpty()==outcome.isEmpty() && (gate.isEmpty() || SCENE.equals(kind)), "场景条件无效");
             due=PlotTime.parse(field("due",32),field("hour",16));
             if (record()) {
                 require(Arrays.asList(states(kind)).contains(state),"请选择剧情进展");
@@ -224,6 +231,11 @@ final class PlotJournal {
         require(!entries.containsKey(e.id),"剧情记录编号重复");
         if (e.root()) {
             require(e.record(),"转述缺少原事件");
+            if (!e.gate.isEmpty()) {
+                Entry prerequisite=entries.get(e.gate);
+                require(prerequisite!=null && prerequisite.root() && !SCENE.equals(prerequisite.kind)
+                        && Arrays.asList(states(prerequisite.kind)).contains(e.outcome),"找不到场景依赖的进展");
+            }
             tracks.put(e.id,new ArrayList<>());
         } else {
             List<Entry> chain=tracks.get(e.track);
@@ -249,7 +261,8 @@ final class PlotJournal {
     private JSONObject copy(int before,String removeTrack,String removeEvent,String toggle) {
         JSONArray list=new JSONArray(), skipped=new JSONArray();
         for (Entry e:entries.values()) {
-            if (e.at>=before || e.track.equals(removeTrack) || e.id.equals(removeEvent)) continue;
+            if (e.at>=before || e.track.equals(removeTrack) || e.id.equals(removeEvent)
+                    || !removeTrack.isEmpty() && removeTrack.equals(e.gate)) continue;
             list.put(e.data);
             if (e.root() && paused(e.id)!=e.id.equals(toggle)) skipped.put(e.id);
         }
@@ -261,9 +274,14 @@ final class PlotJournal {
     String prefix(int end) { return copy(end,"","","").toString(); }
     String toggle(String track) { return copy(Integer.MAX_VALUE,"","",track).toString(); }
     String delete(String track) { return copy(Integer.MAX_VALUE,track,"","").toString(); }
+    int dependents(String track) {
+        int n=0;
+        for (Entry e:all()) if (track.equals(e.gate)) n++;
+        return n;
+    }
     String undo(String track) {
         List<Entry> chain=changes(track);
-        return copy(Integer.MAX_VALUE,"",chain.get(chain.size()-1).id,"").toString();
+        return chain.size()==1?delete(track):copy(Integer.MAX_VALUE,"",chain.get(chain.size()-1).id,"").toString();
     }
 
     String append(Draft draft, String track, List<JSONObject> rows) throws JSONException {
