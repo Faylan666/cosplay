@@ -148,6 +148,53 @@ final class PlotWidgets {
         return box;
     }
 
+    // The host Activity handles rotation itself. Keep the footer reachable
+    // and move the controls into the scroller when height is scarce.
+    void fitSheet(AlertDialog dialog,LinearLayout root,LinearLayout controls,LinearLayout content,boolean board) {
+        View screen=owner.getWindow().getDecorView();
+        int slot=root.indexOfChild(controls);
+        Runnable layout=() -> {
+            if (!dialog.isShowing()) return;
+            android.util.DisplayMetrics dm=owner.getResources().getDisplayMetrics();
+            int width=Math.min(dp(620),dm.widthPixels);
+            int height=Math.min(dp(850),Math.round(dm.heightPixels*.92f));
+            boolean compact=height<dp(495) || dm.scaledDensity>dm.density*1.35f;
+            boolean wide=board && width>=dp(550) && dm.scaledDensity<=dm.density*1.15f;
+            if (compact && controls.getParent()==root) {
+                root.removeView(controls);
+                content.addView(controls,0,new LinearLayout.LayoutParams(-1,-2));
+            } else if (!compact && controls.getParent()==content) {
+                content.removeView(controls);
+                root.addView(controls,slot,new LinearLayout.LayoutParams(-1,-2));
+            }
+            int orientation=wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL;
+            if (board && controls.getOrientation()!=orientation) {
+                controls.setOrientation(orientation);
+                for (int i=0;i<controls.getChildCount();i++) {
+                    LinearLayout.LayoutParams params=wide?new LinearLayout.LayoutParams(0,-2,i==0?43:57)
+                            :new LinearLayout.LayoutParams(-1,-2);
+                    if (wide && i==1) params.leftMargin=dp(6);
+                    controls.getChildAt(i).setLayoutParams(params);
+                }
+            }
+            android.view.Window window=dialog.getWindow();
+            if (window!=null && (window.getAttributes().width!=width || window.getAttributes().height!=height))
+                window.setLayout(width,height);
+        };
+        View.OnLayoutChangeListener listener=(v,l,t,r,b,ol,ot,or,ob) -> {
+            if (r-l!=or-ol || b-t!=ob-ot) root.post(layout);
+        };
+        screen.addOnLayoutChangeListener(listener);
+        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) {}
+            public void onViewDetachedFromWindow(View v) {
+                screen.removeOnLayoutChangeListener(listener);
+                root.removeCallbacks(layout);
+            }
+        });
+        layout.run();
+    }
+
     void confirm(String title,String explanation,String yes,Runnable action) {
         dialogs.create().setTitle(title).setMessage(explanation).setNegativeButton("取消",null)
                 .setPositiveButton(yes,(d,w) -> action.run()).show();

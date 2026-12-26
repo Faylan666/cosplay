@@ -40,23 +40,24 @@ final class PlotBoard {
         options=ui.button(header,"设置",false,this::options);
         options.setBackground(theme.tap(null,14));
         ui.button(header,"关闭",false,this::dismiss).setBackground(theme.tap(null,14));
-        LinearLayout row=ui.row(root);
+        LinearLayout controls=ui.column();
+        root.addView(controls,-1,-2);
+        LinearLayout row=ui.row(controls);
         perspective=ui.single(ui.button(row,"",false,this::perspectives));
         ui.stretch(perspective);
         ui.button(row,"查找",false,this::search);
-        filters=ui.row(root);
+        filters=ui.row(controls);
         filters.setGravity(Gravity.CENTER_VERTICAL);
         body=ui.column();
         body.setPadding(0,0,0,ui.dp(12));
-        scroll=ui.scroll(body);
+        LinearLayout content=ui.column();
+        content.addView(body,-1,-2);
+        scroll=ui.scroll(content);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         toolbar=ui.row(root);
         refresh();
-        // Give the scroll area a finite height on older versions of AlertDialog.
-        int height=ui.owner.getResources().getDisplayMetrics().heightPixels;
         dialog=ui.dialogs.create().setView(root).show();
-        dialog.getWindow().setLayout(Math.min(ui.dp(620),ui.owner.getResources().getDisplayMetrics().widthPixels),
-                Math.min(ui.dp(850),Math.round(height*.90f)));
+        ui.fitSheet(dialog,root,controls,content,true);
     }
 
     void dismiss() { if (dialog!=null) dialog.dismiss(); }

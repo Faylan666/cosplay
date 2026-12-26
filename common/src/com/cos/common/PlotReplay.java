@@ -57,21 +57,24 @@ final class PlotReplay {
         sorted=trail.browse();
         LinearLayout box=ui.form();
         String scope=host.group?(direct.isEmpty()?"在场者共同可见":host.label(direct)+"的私聊视角"):"单聊";
-        ui.text(box,"角色回放 · "+scope,18,ui.theme.ink,true);
-        ui.note(box,"按时间倒序收录近期回复和重要旧话。只证明说过，计划仍需确认。点按可追溯原话。");
-        LinearLayout actions=ui.row(box);
+        LinearLayout controls=ui.column();
+        box.addView(controls,-1,-2);
+        ui.text(controls,"角色回放 · "+scope,18,ui.theme.ink,true);
+        ui.note(controls,"按时间倒序收录近期回复和重要旧话。只证明说过，计划仍需确认。点按可追溯原话。");
+        LinearLayout actions=ui.row(controls);
         search=ui.button(actions,"筛选",false,this::search);
         setting=ui.button(actions,"",false,this::toggle);
         ui.stretch(setting);
         settingLabel();
         list=ui.column();
         list.setPadding(0,0,0,ui.dp(8));
-        scroll=ui.scroll(list);
+        LinearLayout content=ui.column();
+        content.addView(list,-1,-2);
+        scroll=ui.scroll(content);
         box.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
         refresh();
         dialog=ui.dialogs.create().setView(box).setNegativeButton("返回",null).show();
-        android.util.DisplayMetrics dm=ui.owner.getResources().getDisplayMetrics();
-        dialog.getWindow().setLayout(Math.min(ui.dp(620),dm.widthPixels),Math.min(ui.dp(840),Math.round(dm.heightPixels*.90f)));
+        ui.fitSheet(dialog,box,controls,content,false);
     }
 
     private void settingLabel() {
