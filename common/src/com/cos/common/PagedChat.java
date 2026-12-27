@@ -41,6 +41,10 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
 
     SceneAccess.Window window;
     EventMemory events;
+    PlotSnapshot plots;
+    final Map<String,PlotTrail> trails=new LinkedHashMap<String,PlotTrail>(4,.75f,true) {
+        protected boolean removeEldestEntry(Map.Entry<String,PlotTrail> e) { return size()>3; }
+    };
     private StoryDay.Clock warming;
     private int warmEnd;
 
@@ -86,6 +90,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
         int version = revision();
         PagedChat copy = snapshot();
         copy.checkpoints.putAll(checkpoints);
+        copy.plots = plots;
+        copy.trails.putAll(trails);
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         new Thread(() -> {
             try {
@@ -93,6 +99,10 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
                 main.post(() -> {
                     if (version == revision() && !broken) {
                         checkpoints.putAll(copy.checkpoints);
+                        if (!copy.broken()) {
+                            if (copy.plots != null) plots = copy.plots;
+                            trails.putAll(copy.trails);
+                        }
                         ready.run();
                     } else failed.run();
                 });
@@ -109,6 +119,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     void open(int length, Reader source, Runnable onFailure) throws JSONException {
         window = null;
         events = null;
+        plots = null;
+        trails.clear();
         dayCursors.clear();
         int from = Math.max(0, length - PAGE);
         JSONArray recent = source.read(from, length);
@@ -134,7 +146,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     }
 
     private static final String[] READ_FIELDS = {
-        "who", "role", "content", "name", "speakerId", "privateTo", "privateName", "audience", "limitedAudience", "favorite", EventMemory.NOTE, EventMemory.OMIT
+        "who", "role", "content", "name", "speakerId", "privateTo", "privateName", "audience", "limitedAudience", "favorite", PlotTrail.OMIT, EventMemory.NOTE, EventMemory.OMIT
     };
 
     /** Background readers have their own cache and no access to live mutable JSON. */
@@ -199,6 +211,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     void changed(int index) {
         window = null;
         events = null;
+        plots = null;
+        trails.clear();
         dayCursors.clear();
         cache.remove(index / PAGE * PAGE);
         checkpoints.clear();
@@ -237,6 +251,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     @Override protected void removeRange(int from, int to) {
         window = null;
         events = null;
+        plots = null;
+        trails.clear();
         dayCursors.clear();
         if (from < 0 || from > to || to != size()) throw new UnsupportedOperationException();
         Iterator<RoleState.Checkpoint> cursors = checkpoints.values().iterator();
@@ -255,6 +271,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     @Override public void clear() {
         window = null;
         events = null;
+        plots = null;
+        trails.clear();
         dayCursors.clear();
         checkpoints.clear();
         reader = null;

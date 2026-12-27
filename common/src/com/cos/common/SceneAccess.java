@@ -112,9 +112,17 @@ public final class SceneAccess {
         return result;
     }
 
-    public static String label(JSONObject m) {
-        String name = ChatApi.string(m, "name");
+    // A private target identifies the conversation. It is never proof of who
+    // wrote the message. In particular, don't use it to rename the player.
+    public static String label(JSONObject m, Map<String,String> members) {
+        String name = ChatApi.string(m, "name").trim();
         if (!m.has("privateTo")) return name;
-        return "私聊 · " + m.optString("privateName", name);
+        String recipient=ChatApi.string(m,"privateTo");
+        String old=ChatApi.string(m,"privateName").trim();
+        if (old.isEmpty() && !"user".equals(DiarySource.speakerRole(m))) old=name;
+        String current=members==null || recipient.isEmpty() ? null : members.get(recipient);
+        if (current!=null && !current.trim().isEmpty()) return "私聊 · "+current;
+        if (old.isEmpty()) return "私聊 · 原成员";
+        return "私聊 · "+old+(members==null?"":"（原成员）");
     }
 }

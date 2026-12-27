@@ -167,14 +167,16 @@ public final class ChatNavigator {
         actions.setVisibility(View.VISIBLE);
     }
 
-    public void search(String player, String main, boolean group, boolean favoritesOnly) {
+    public void search(String player, String main, java.util.Map<String,String> members, boolean favoritesOnly) {
         boolean browsing = active();
         reset();
         if (browsing) showActions();
-        results = ChatSearch.show(dialogs, messages, player, main, group, favoritesOnly, this::jump);
+        results = ChatSearch.show(dialogs, messages, player, main, members, favoritesOnly, this::jump);
     }
 
     private ReplyReview review;
+    private ChatControls.Record record;
+    public void setRecord(ChatControls.Record record) { this.record=record; }
     public void setReview(ReplyReview review) { this.review = review; }
 
     public void bind(View row, JSONObject message, Runnable branch, ChatControls.Edit edit) {
@@ -186,7 +188,7 @@ public final class ChatNavigator {
         fold(body);
         body.setTag(message);
         marker(body, message);
-        ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit, review);
+        ChatControls.bind(body, dialogs, message, () -> toggle(body, message), branch, edit, review, record);
     }
 
     static void fold(TextView body) {
@@ -227,6 +229,20 @@ public final class ChatNavigator {
                 else message.put("favorite", true);
             } catch (JSONException ignored) {}
             Toast.makeText(body.getContext(), "收藏失败，请检查可用空间", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    boolean excludeReplay(int index,boolean skip) {
+        JSONObject row=messages.get(index);
+        Object before=row.opt(PlotTrail.OMIT);
+        try {
+            row.put(PlotTrail.OMIT,skip?Boolean.TRUE:null);
+            save.changed(row);
+            return true;
+        } catch (JSONException | RuntimeException bad) {
+            StoryBook.put(row,PlotTrail.OMIT,before);
+            Toast.makeText(scroll.getContext(),"保存失败，请检查可用空间",Toast.LENGTH_SHORT).show();
+            return false;
         }
     }
 

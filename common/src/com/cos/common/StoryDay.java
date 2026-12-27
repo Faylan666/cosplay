@@ -130,7 +130,7 @@ public final class StoryDay {
         return head.group(2).startsWith("第") && (head.group(1)!=null || head.group().startsWith("【"));
     }
 
-    private static String plus(String previous, int delta) {
+    static String plus(String previous, int delta) {
         if (delta<=0) return previous;
         Matcher day = DAY.matcher(previous), date = DATE.matcher(previous);
         if (date.matches()) return date(date,delta);
@@ -139,7 +139,7 @@ public final class StoryDay {
         return normalize(previous+"后"+delta+"天");
     }
 
-    private static int minutes(String text) {
+    static int minutes(String text) {
         Matcher m = TIME.matcher(text);
         if (!m.matches()) return -1;
         int h = m.group(2).equals("零") ? 0 : number(m.group(2));
@@ -154,7 +154,7 @@ public final class StoryDay {
         return h*60+min;
     }
 
-    private static String format(int min) {
+    static String format(int min) {
         return String.format(Locale.US,"%02d:%02d",min/60%24,min%60);
     }
 
@@ -294,6 +294,7 @@ public final class StoryDay {
 
         public String at(int end) { return moment(end).day; }
         public String row(int index) { return read(index).day; }
+        Moment atLine(int index) { return read(index); }
 
         public Moment moment(int end) {
             if (manual.containsKey(end)) return manual.get(end);
@@ -326,6 +327,17 @@ public final class StoryDay {
                 "(?:请问|告诉我)?(?:现在|今天|当前|此刻)(?:的|剧情里|剧情|故事里|故事中|剧情中|的剧情)?(?:是|到了)?"
                 +"(?:哪一天|哪天|几月几号|几月几日|几号|第几天|日期|什么日期|什么日子)[呢吗？?，,。 ]*"
                 +"只(?:要|说|回答|回复|告诉我|给出)(?:当前|今天的?|剧情)?(?:日期|第几天)[。！.! ]*");
+    }
+
+    private static final Pattern CLOCK_QUESTION=Pattern.compile(
+            "现在几点|现在是几点|几点了|此刻几点|当前时刻|现在的时间|现在的表|钟表|还有多久|时分|现在呢|当前时间|现在什么时间|来得及"
+            +"|(?:现在|当前|今天|此刻).{0,12}(?:几点|时刻|时间|几分|多晚)|过了多久|还要多久|过去多久|迟到了吗");
+
+    static String clockReminder(Moment moment,String question) {
+        if (moment.time.isEmpty() || !CLOCK_QUESTION.matcher(DiaryMemory.excerpt(question,500)).find()) return "";
+        String time=moment.displayTime();
+        return "\n【当前钟表】"+(minutes(moment.time)<0?"只知"+time+"，具体钟点不明，不要编造。":
+                "此刻已是"+time+"。按这个时分作答，前文的报时只代表过去，不能沿用。");
     }
 
     public static JSONArray focus(JSONArray messages, String day, String question) throws JSONException {

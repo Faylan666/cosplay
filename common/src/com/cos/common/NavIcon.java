@@ -32,6 +32,14 @@ final class NavIcon extends Drawable {
                 c.drawArc(12,4,20,12,-70,140,false,pen);
                 c.drawArc(11,14,22,26,-65,65,false,pen);
                 break;
+            case "剧情簿":
+                c.drawRoundRect(3,3,21,21,4,4,pen);
+                c.drawLine(8,3,8,21,pen);
+                c.drawLine(12,3,12,12,pen);
+                c.drawLine(12,12,15,10,pen);
+                c.drawLine(15,10,18,12,pen);
+                c.drawLine(18,12,18,3,pen);
+                break;
             case "日记":
                 c.drawRoundRect(4,3,20,21,3,3,pen);
                 c.drawLine(8,3,8,21,pen);

@@ -26,6 +26,11 @@ public final class PlotBranch {
         JSONArray log = copy.getJSONArray("messages");
         if (end < 0 || end > log.length()) throw new JSONException("分支位置无效");
         if (end == log.length()) return copy;
+        String raw=ChatApi.string(copy,"plots");
+        if (!raw.isEmpty()) {
+            PlotJournal journal=new PlotJournal(raw,"coss".equals(copy.optString("app")));
+            copy.put("plots",journal.prefix(end));
+        }
         JSONArray prefix = new JSONArray();
         int turns = 0;
         for (int i = 0; i < end; i++) {
@@ -59,7 +64,7 @@ public final class PlotBranch {
         field.selectAll();
         builder.setTitle(full ? "复制当前存档" : "从这里创建分支")
                 .setMessage(full ? "复制当前进度、记忆和设定，原存档保留。"
-                        : "保留截至此处的聊天和当前人设、场景、世界观。保留此前已生效的校时记录，不复制日记、长期记忆和其他时间线内容。原存档保留。")
+                        : "保留截至此处的聊天和当前人设、场景、世界观。保留此前已生效的校时记录和此消息之前的剧情簿记录，不复制日记、长期记忆和其他时间线内容。原存档保留。")
                 .setView(field).setNegativeButton("取消", null).setPositiveButton("创建并切换", (d,w) -> {
                     String name = field.getText().toString().trim();
                     callback.create(name.isEmpty() ? proposed : name);

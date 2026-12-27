@@ -118,24 +118,34 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - ChatOptions 只调整聊天。ChatFlow 在发送前展示请求体，ChatApi 在传输时单独添加鉴权头。继续生成时附上未完成的 assistant 文本和续写指令，重新生成复用原请求。速度和临时片段不写入存档。
 - ChatResponseTest 使用本地 HTTP 服务模拟提前断流、尾段重叠和重新生成。ChatOptionsTest 覆盖 Android 6 和 14 的预算、预览取消、默认值和长文本折叠。
 
-## cos 7.9 / coss 6.9
+## cos 8.0 / coss 7.0
+
+### 剧情簿、角色视角和历史分支
+
+- `PlotJournal` 按写入顺序保存带版本号的 JSON，存档键为 `plots_<id>`。每次变化有独立 ID、剧情线编号、消息边界、剧情时间和知情范围。上限为 1,024 次变化，序列化长度最多 1,048,576 个 UTF-16 代码单元。解析失败时拒绝带入并保留原数据。
+- `PlotSnapshot` 按原消息位置复核正文、署名和可见范围，来源不匹配时排除该条及依赖它的传话。`PlotView` 先筛选边界和知情范围，再计算各条最新进展。转述时只提供本次说法、传话人及状态。禁止沿着来源编号把原始标题和密谈写入接收者的模型上下文。
+- `PlotTime` 比较同一种日历下的时刻。场景的开始时刻包含在有效期内，结束时刻不包含。只有当前视角亲历的进展才能触发条件。场景字段叠加在请求副本上，结束后恢复仍有效的上一项或基础字段。`PlotAdvance` 在玩家确认后写入新的手动时间节点。
+- `StoryBook.Turn` 为本轮生成按视角筛选的背景、时间和核对提示。提示只加到发送副本。每次最多取 8 项进展。`PlotTrail` 按可见范围和时间线缓存角色原话，和玩家事件分开。分页存档在 `PagedChat.prepareTurn` 中后台预热，编辑来源或切换候选时作废。旧话召回按存档开关 `roleTrail_<id>` 控制，默认关闭，最多选 3 条。
+- `PlotDiary` 只读取作者在该批消息截止前知道的内容。原始 ID 和摘要保存在本地 `plotLinks` 中。重写前逐项核对来源，私聊召回还需覆盖每条线的当前可见版本。带此类链接的日记不进入群聊公共召回。日记生成回调按 `DiaryBatch.uid` 查找作者，不能按显示名重新分配。
+- `ArchiveBackup` 的 `plots` 字段包含全部视角，单档导入和加密恢复创建副本后默认暂停剧情簿。通过 `plotsOff_<id>` 重新启用。历史分支按 `at < end` 截断，完整副本不截断。直接创建的本地分支继承原档开关。清空聊天和删除存档会清除相应记录与开关。
+- [用户指南](STORY-JOURNAL.md)介绍操作入口。回归测试覆盖 `PlotJournalTest`、`PlotTrailTest`、`PlotIntegrationTest`、`DiaryScopeTest`、`ChatSearchTest`、`LongChatTest` 和 `ArchiveSetTest`，详见[验证记录](TESTING-8.0.md)。
 
 ### 覆盖安装检查
 
-线上 cos 7.7 使用 `com.cos.chat`、版本号 62，coss 6.7 使用 `com.coss.group`、版本号 60。新版分别为 64 和 62。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
+检查基线是已发布的 cos 7.9（`com.cos.chat`，64）和 coss 6.9（`com.coss.group`，62）。cos 8.0 和 coss 7.0 的版本号分别为 66 和 64。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
 
-在持有原密钥的环境中设置 `KS_FILE`、`KS_ALIAS` 和 `KS_PASS`，将旧版 APK 存入独立目录。以下检查会先核对原始文件散列，再检查两版包名、版本号和签名证书。失败时请停止发布，保留用户现有安装。
+在持有原密钥的环境中设置 `KS_FILE`、`KS_ALIAS` 和 `KS_PASS`，将旧版 APK 存入独立目录。以下检查会先核对原始文件散列，再检查两版包名、版本名、版本号、ZIP 对齐、证书 SHA-256 和 v1、v2、v3 签名。失败时请停止发布，保留用户现有安装。
 
 ```bash
-gh release download cos-7.7-coss-6.7 --dir ../published-7.7 --pattern '*.apk'
+gh release download cos-7.9-coss-6.9 --dir ../published-7.9 --pattern '*.apk'
 bash build.sh cos
 bash build.sh coss
-bash scripts/verify-upgrade.sh ../published-7.7
+bash scripts/verify-upgrade.sh ../published-7.9
 ```
 
 在测试设备安装旧包，创建包含私聊、日记和长历史的虚构存档。使用 `adb install -r` 分别安装新版，重新启动并核对存档归属、早期消息、密钥迁移和恢复副本。不要将签名文件、口令或真实存档提交到 Git。若将来改用新的发布密钥，需要保留旧密钥，先验证签名轮换支持情况，并继续为 Android 6 等旧设备提供兼容签名。
 
-### 数据格式与恢复
+## 数据格式与恢复（自 cos 7.9 / coss 6.9 起）
 
 - `ApiVault` 使用应用私有的 Android Keystore AES 密钥和 GCM。把完整服务地址作为附加认证数据。连接测试、聊天、日记和局部重写共用相同的地址约束。密钥库异常时拒绝以明文保存新凭据。
 - `EncryptedArchive` 以 `CSA`、版本字节 1、应用字节、存档数及随机 16 字节盐开头。密码按 UTF-8 转小写十六进制，使用 PBKDF2-HMAC-SHA1（1,300,000 次，兼容 API 23）派生 AES-128 密钥。每份存档独立 gzip，分块 AES-GCM 认证加密。每块最多 64 KiB，128 位标签，文件头作为附加认证数据。随机盐对应的新密钥只用于一次写入，块的 IV 为存档序号和单调递增计数器。空块认证边界。

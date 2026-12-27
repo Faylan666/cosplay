@@ -14,6 +14,13 @@ public final class DiarySource {
         return anchor < 0 || anchor > end ? 0 : anchor;
     }
 
+    static String hash(String text) {
+        try {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            return new java.math.BigInteger(1, hash.digest(text.getBytes(StandardCharsets.UTF_8))).toString(16);
+        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
     // Hash only the selected messages. Discarding alternate replies must not invalidate the link.
     static String digest(List<JSONObject> log, int from, int end) {
         try {
@@ -71,7 +78,14 @@ public final class DiarySource {
                 if (own) speaker = "我";
                 else if (name.equals(author)) speaker = "同名的另一位成员";
             }
-            transcript.put(new JSONObject().put("发言者", speaker).put("内容", content));
+            JSONObject line=new JSONObject().put("发言者", speaker).put("内容", content);
+            if (group && "user".equals(who)) {
+                boolean direct=entry.has("privateTo");
+                line.put("范围",direct?"与作者私聊":"群聊");
+                if (!direct && content.contains("你") && !content.contains(author))
+                    line.put("指代","本句没有点名日记作者。若无其他证据，请略去「你」所指的人，勿记为作者亲历。");
+            }
+            transcript.put(line);
         }
         return transcript;
     }

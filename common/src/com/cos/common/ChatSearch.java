@@ -29,6 +29,10 @@ public final class ChatSearch {
         final String body, speaker, label;
 
         Row(JSONObject message, int number, String player, String main, boolean group) {
+            this(message,number,player,main,group,null);
+        }
+
+        Row(JSONObject message, int number, String player, String main, boolean group, Map<String,String> members) {
             this.message = message;
             this.number = number;
             body = ChatApi.string(message, "content");
@@ -39,11 +43,13 @@ public final class ChatSearch {
             if ("user".equals(who)) speaker = player.isEmpty() ? "我" : "我 · " + player;
             else if ("narrator".equals(who)) speaker = "旁白";
             else {
+                String by = ChatApi.string(message, "speakerId");
+                if (members!=null && !by.isEmpty() && members.containsKey(by)) name=members.get(by);
                 if (name.isEmpty()) name = group ? ChatApi.string(message, "privateName") : main;
                 speaker = name.isEmpty() ? "角色" : "角色 · " + name;
             }
             label = group && message.has("privateTo")
-                    ? ("user".equals(who) ? "我 · " : "") + SceneAccess.label(message)
+                    ? ("user".equals(who) ? "我 · " : "") + SceneAccess.label(message,members)
                     : speaker;
         }
 
@@ -139,7 +145,7 @@ public final class ChatSearch {
     private final PagedChat paged;
     private String[] options;
     private final String playerName, mainName;
-    private final boolean group;
+    private final Map<String,String> members;
     private final List<Row> rows = new ArrayList<>();
     private ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AlertDialog dialog;
@@ -155,20 +161,20 @@ public final class ChatSearch {
     private int indexedRevision;
 
     public static AlertDialog show(ChatControls.Dialogs dialogs, List<JSONObject> messages, String playerName,
-                            String mainName, boolean group, boolean favoritesOnly, Jump jump) {
-        return new ChatSearch(dialogs, messages, playerName, mainName, group, favoritesOnly, jump).dialog;
+                            String mainName, Map<String,String> members, boolean favoritesOnly, Jump jump) {
+        return new ChatSearch(dialogs, messages, playerName, mainName, members, favoritesOnly, jump).dialog;
     }
 
     private ChatSearch(ChatControls.Dialogs dialogs, List<JSONObject> messages, String playerName,
-                       String mainName, boolean group, boolean favoritesOnly, Jump jump) {
+                       String mainName, Map<String,String> members, boolean favoritesOnly, Jump jump) {
         this.playerName = playerName;
         this.mainName = mainName;
-        this.group = group;
+        this.members = members == null ? null : new HashMap<>(members);
         paged = messages instanceof PagedChat && ((PagedChat)messages).paged() ? (PagedChat)messages : null;
         Set<String> speakers = new LinkedHashSet<>();
         speakers.add("全部发言");
         if (paged == null) for (JSONObject message : messages) {
-            Row row = new Row(message, rows.size() + 1, playerName, mainName, group);
+            Row row = new Row(message, rows.size() + 1, playerName, mainName, members!=null, this.members);
             rows.add(row);
             speakers.add(row.speaker);
         }
@@ -280,7 +286,7 @@ public final class ChatSearch {
                 List<Row> source = snapshot == null ? rows : new AbstractList<Row>() {
                     @Override public int size() { return snapshot.size(); }
                     @Override public Row get(int i) {
-                        return new Row(snapshot.get(i), i + 1, playerName, mainName, group);
+                        return new Row(snapshot.get(i), i + 1, playerName, mainName, members!=null, members);
                     }
                 };
                 List<Hit> hits = find(source, keyword, name, starred, snapshot == null ? null : names, current);

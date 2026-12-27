@@ -18,10 +18,11 @@ public final class ChatControls {
     private ChatControls() {}
 
     public interface Dialogs { AlertDialog.Builder create(); }
+    public interface Record { void open(JSONObject message); }
     public interface Edit { void save(String text); }
 
     static void bind(TextView row, Dialogs dialogs, JSONObject message, Runnable favorite,
-                     Runnable branch, Edit edit, ReplyReview review) {
+                     Runnable branch, Edit edit, ReplyReview review, Record record) {
         String content = message.optString("content");
         row.setOnLongClickListener(v -> {
             AlertDialog.Builder menu = dialogs.create();
@@ -29,9 +30,13 @@ public final class ChatControls {
             String star = message.optBoolean("favorite") ? "取消收藏" : "收藏消息";
             java.util.List<String> items = new java.util.ArrayList<>(java.util.Arrays.asList(
                     "编辑消息", "复制全文", "选择文字", "从这里创建分支", star));
+            int plotIndex = items.size();
+            if (record != null) items.add("记入剧情簿");
+            int reviewIndex = items.size();
             if (review != null && ReplyQuality.character(message)) items.add("检查 / 局部重写");
             menu.setItems(items.toArray(new String[0]), (dialog, which) -> {
-                if (which == 5) { review.open(message); return; }
+                if (record!=null && which==plotIndex) { record.open(message); return; }
+                if (which == reviewIndex && review != null) { review.open(message); return; }
                 if (which == 4) { favorite.run(); return; }
                 if (which == 3) { branch.run(); return; }
                 if (which == 1) {

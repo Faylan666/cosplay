@@ -13,7 +13,7 @@ final class MemoryRules {
     private static final Pattern INDIRECT = Pattern.compile(
             "[?？]|如果|假设|假如|要是|你说|他说|她说|有人说|开玩笑|[“”「」\"]|吗[。！! ]*$");
     private static final Pattern PREFERENCE = Pattern.compile(
-            "我(?:现在|以前|已经|最近|其实)?(?:最|特别|很|比较|再也)?(不再喜欢|不喜欢|讨厌|不爱|喜欢|爱吃|不吃|爱喝|不喝)(?:吃|喝)?([^，。！、,;；\\s]{1,20})");
+            "我(?:(?:吃|喝)[^，。！、,;；\\s]{1,12}[，,])?(?:现在|以前|已经|最近|其实)?(?:最|特别|很|比较|再也)?(不再喜欢|不喜欢|讨厌|不爱|喜欢|爱吃|不吃|爱喝|不喝)(?:吃|喝)?([^，。！、,;；\\s]{1,20})");
     private static final Pattern NAME = Pattern.compile("我(?:的名字是|叫)(?!你|他|她)([^，。！、,;；\\s]{1,12})");
     private static final Pattern ADDRESS = Pattern.compile("(?:请|以后|叫我就|可以)?叫我([^，。！、,;；\\s]{1,12})");
     private static final Pattern BIRTHDAY = Pattern.compile("(?:我的?|^)生日(?:是|在)?([0-9一二三四五六七八九十零〇两年月日号/-]{2,16})");
@@ -21,7 +21,7 @@ final class MemoryRules {
     private static final Pattern SENSITIVE = Pattern.compile("密码|验证码|密钥|身份证|银行卡|sk-|https?://", Pattern.CASE_INSENSITIVE);
     private static final Pattern SENTENCE = Pattern.compile("[^。！？!?；;\\n]+[。！？!?；;]?");
     private static final Pattern[] TOPICS = {
-            Pattern.compile("吃|喝|点餐|点菜|菜单|食物|餐厅|饭|口味|过敏|忌口|香菜|奶茶"),
+            Pattern.compile("吃|喝|点餐|点菜|菜单|食物|餐厅|饭|口味|过敏|忌口|香菜|茶|咖啡|加糖|加冰"),
             Pattern.compile("生日|礼物|纪念日|庆祝"),
             Pattern.compile("称呼|怎么叫|名字|叫我|我叫|昵称|外号"),
             Pattern.compile("约好|答应|说定|约定|承诺|下次|说好|之前说")
