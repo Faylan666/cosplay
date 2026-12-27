@@ -459,7 +459,7 @@ public class MainActivity extends Activity {
 
     private void searchChat(boolean favoritesOnly) {
         if (sending) { toast("请等回复结束再查找"); return; }
-        navigator.search(myName(), slotName(activeSlot), false, favoritesOnly);
+        navigator.search(myName(), slotName(activeSlot), null, favoritesOnly);
     }
 
     /** 状态栏/导航栏跟着主题走；深色下关掉 light status bar（否则图标看不见）。 */

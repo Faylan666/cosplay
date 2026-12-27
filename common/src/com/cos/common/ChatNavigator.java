@@ -167,11 +167,11 @@ public final class ChatNavigator {
         actions.setVisibility(View.VISIBLE);
     }
 
-    public void search(String player, String main, boolean group, boolean favoritesOnly) {
+    public void search(String player, String main, java.util.Map<String,String> members, boolean favoritesOnly) {
         boolean browsing = active();
         reset();
         if (browsing) showActions();
-        results = ChatSearch.show(dialogs, messages, player, main, group, favoritesOnly, this::jump);
+        results = ChatSearch.show(dialogs, messages, player, main, members, favoritesOnly, this::jump);
     }
 
     private ReplyReview review;

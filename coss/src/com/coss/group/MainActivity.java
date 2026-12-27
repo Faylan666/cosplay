@@ -1099,7 +1099,7 @@ public class MainActivity extends Activity {
 
     private void searchChat(boolean favoritesOnly) {
         if (sending) { toast("请等回复结束再查找"); return; }
-        navigator.search(myName(), "", true, favoritesOnly);
+        navigator.search(myName(), "", memberNames(), favoritesOnly);
     }
 
     /** 状态栏/导航栏跟着主题走。 */
@@ -1209,8 +1209,9 @@ public class MainActivity extends Activity {
             msgContainer.addView(tv);
             return;
         }
+        java.util.Map<String,String> members=memberNames();
         for (JSONObject o : log.subList(from, end)) {
-            bubble(messageWho(o), SceneAccess.label(o),
+            bubble(messageWho(o), SceneAccess.label(o,members),
                     o.optString("content", ""), true);
             bindMessage(o);
         }
@@ -1463,8 +1464,9 @@ public class MainActivity extends Activity {
             renderLog();
             return;
         }
+        java.util.Map<String,String> members=memberNames();
         for (JSONObject line : turn) {
-            bubble(line.optString("who"), SceneAccess.label(line), line.optString("content"), true);
+            bubble(line.optString("who"), SceneAccess.label(line,members), line.optString("content"), true);
             bindMessage(line);
             glass.arrive(msgContainer);
         }
@@ -1574,7 +1576,7 @@ public class MainActivity extends Activity {
             }
             if (log.isEmpty()) msgContainer.removeAllViews();
             append("user", "", text, direct);
-            bubble("user", SceneAccess.label(log.get(log.size() - 1)), text, false);
+            bubble("user", SceneAccess.label(log.get(log.size() - 1),memberNames()), text, false);
             bindMessage(log.get(log.size() - 1));
             glass.arrive(msgContainer);
         }
@@ -2008,12 +2010,13 @@ public class MainActivity extends Activity {
                 m.put("content", channel + ChatPerspective.PLAYER_PREFIX + body + reminder);
             } else {
                 m.put("role", "assistant");
-                String label=TextUtils.isEmpty(nm)?"旁白":nm;
+                String label=TextUtils.isEmpty(nm)?"未署名成员":nm;
                 String uid=ChatApi.string(o,"speakerId");
                 if (!uid.isEmpty()) {
                     Role known=roleById(uid);
-                    if (known==null) label="已移出的成员（当时署名"+nm+"）";
-                    else if (!known.name.equals(nm)) label=known.name+"（当时署名"+nm+"）";
+                    String signature=nm.isEmpty()?"":"（当时署名"+nm+"）";
+                    if (known==null) label="已移出的成员"+signature;
+                    else if (!known.name.equals(nm)) label=known.name+signature;
                 }
                 m.put("content", channel + label + "：" + body);
             }
@@ -2363,8 +2366,7 @@ public class MainActivity extends Activity {
                     else if (which == 9) chooseStyle();
                     else if (which == 10) stories.world();
                     else if (which == 11 || which == 12) {
-                        java.util.Map<String,String> names = new java.util.LinkedHashMap<>();
-                        for (Role role : cast) names.put(role.uid, role.name);
+                        java.util.Map<String,String> names = memberNames();
                         EventDialogs events = new EventDialogs(this, prefs, chatStore, id, this::newDialog, log,
                                 navigator, this::saveChanged, () -> sending || id.equals(diaryTarget) || !id.equals(archName()));
                         if (which == 11) events.open(presentIds(), names);
@@ -2687,12 +2689,16 @@ public class MainActivity extends Activity {
         return ids;
     }
 
-    private void showExchanges() {
-        java.util.Map<String, String> names = new java.util.HashMap<>();
+    private java.util.Map<String,String> memberNames() {
+        java.util.Map<String,String> names = new java.util.LinkedHashMap<>();
         for (Role member : cast) names.put(member.uid, member.name);
+        return names;
+    }
+
+    private void showExchanges() {
         newDialog().setTitle("成员互动")
                 .setMessage("仅显示当前成员共同可见、同轮相邻且明确称呼彼此的对话，最多 12 组。\n\n"
-                        + GroupRelations.exchanges(log, names)).setPositiveButton("关闭", null).show();
+                        + GroupRelations.exchanges(log, memberNames())).setPositiveButton("关闭", null).show();
     }
 
     private void showCastMenu() {

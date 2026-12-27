@@ -39,6 +39,22 @@ public final class ChatSearchTest {
                 2, "", "", true);
         check(dm.label.equals("私聊 · 冬") && dmPlayer.label.equals("我 · 私聊 · 冬")
                 && !dm.speaker.equals(dmPlayer.speaker), "private conversations distinguish sender and target");
+        JSONObject legacy = new JSONObject().put("role","user").put("name","玩家名字")
+                .put("privateTo","id-a").put("content","一封旧信");
+        String raw=legacy.toString();
+        Map<String,String> members=Collections.singletonMap("id-a","明");
+        ChatSearch.Row mail=new ChatSearch.Row(legacy,1,"洛","",true,members);
+        check("我 · 私聊 · 明".equals(mail.label) && "我 · 洛".equals(mail.speaker)
+                && raw.equals(legacy.toString()), "legacy private recipient from stable ID without changing sender or row");
+        check("私聊 · 原成员".equals(SceneAccess.label(legacy, Collections.singletonMap("new","明"))),
+                "departed recipient is not resolved by name or player identity");
+        legacy.put("role","assistant").put("name","").put("speakerId","id-a");
+        ChatSearch.Row author=new ChatSearch.Row(legacy,1,"洛","",true,members);
+        check("角色 · 明".equals(author.speaker) && "私聊 · 明".equals(author.label),
+                "search uses current sender name when the original signature is missing");
+        legacy.put("privateName","明");
+        check("私聊 · 明（原成员）".equals(SceneAccess.label(legacy,Collections.singletonMap("id-b","明"))),
+                "historical label kept for removed member");
 
         StringBuilder text = new StringBuilder("🌙");
         for (int i = 0; i < 5000; i++) text.append("松林");

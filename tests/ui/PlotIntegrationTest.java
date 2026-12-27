@@ -231,6 +231,24 @@ public class PlotIntegrationTest {
         assertFalse(last((JSONObject)call("buildStageBody",cast)).contains("本轮核对资料"));
     }
 
+    @Test public void legacyPrivateTargetDoesNotImpersonateAnUnknownAuthor() throws Exception {
+        launch(true,false);
+        say("要去哪里？","a-1");
+        JSONObject unknown=ReplyChoices.line("assistant","","先去取信。");
+        SceneAccess.stamp(unknown,new JSONArray().put("a-1"),"a-1");
+        rows.add(unknown);
+        JSONObject signed=new JSONObject(unknown.toString()).put("speakerId","a-1").put("content","之后去码头。");
+        rows.add(signed);
+        say("顺序呢？","a-1");
+        String raw=rows.toString();
+        String text=call("buildSpeakerBody",cast.get(0),cast).toString();
+        assertTrue(text,text.contains("未署名成员：先去取信。"));
+        assertTrue(text,text.contains("林舟：之后去码头。"));
+        assertFalse(text.contains("当时署名）"));
+        assertFalse(text.contains("a-1"));
+        assertEquals(raw,rows.toString());
+    }
+
     @Test public void originalAndCurrentDisplayNamesStayWithTheSameSpeaker() throws Exception {
         launch(true,false);
         say("谁来帮我买东西？","");
