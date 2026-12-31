@@ -351,6 +351,8 @@ public final class GlassTheme {
                     new int[][]{new int[]{android.R.attr.state_checked},new int[0]},new int[]{accent,muted}));
             ((CompoundButton)view).setTextColor(ink);
         } else if (view instanceof Button) {
+            // Protocol tabs already carry a selected/unselected style in the current theme.
+            if (view.getTag() instanceof ModelProtocol) return;
             Button button = (Button)view;
             button.setBackgroundTintList(null);
             button.setBackground(new InsetDrawable(tap(pill(alpha(accent,dark ? 34 : 21),14),14),0,dp(3),0,dp(3)));

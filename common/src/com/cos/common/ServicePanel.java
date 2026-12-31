@@ -66,7 +66,12 @@ public final class ServicePanel {
         box.addView(row,first++);
         for (ModelProtocol mode:ModelProtocol.values()) {
             Button tab=action(row,mode.label);
+            tab.setTag(mode);
             tab.setTextSize(13);
+            tab.setBackgroundTintList(null);
+            tab.setMinHeight(theme.dp(48));
+            tab.setStateListAnimator(null);
+            tab.setElevation(0);
             tab.setOnClickListener(v->{ if (mode!=selected) { invalidate(); select(mode); } });
             tabs[mode.ordinal()]=tab;
         }

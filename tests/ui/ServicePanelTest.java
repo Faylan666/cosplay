@@ -68,6 +68,21 @@ public class ServicePanelTest {
         assertFalse(panel.save(edit));
     }
 
+    @Test public void themePreservesSelectionOnReopen() {
+        prefs.edit().putString(ServicePanel.PROTOCOL,"ANTHROPIC").commit();
+        setup("https://example.org/v1");
+        ((ViewGroup)box.getParent()).removeView(box);
+        AlertDialog settings=new AlertDialog.Builder(host).setView(box).show();
+        GlassTheme theme=new GlassTheme(host,prefs,false);
+        theme.dialog(settings);
+        Button selected=find(box,Button.class,"Anthropic");
+        Button other=find(box,Button.class,"OpenAI");
+        assertTrue(selected.isSelected());
+        assertNotEquals(other.getCurrentTextColor(),selected.getCurrentTextColor());
+        assertTrue(selected.getBackground() instanceof android.graphics.drawable.GradientDrawable);
+        settings.dismiss();
+    }
+
     @Test public void modelListSearchAndChoose() throws Exception {
         if (android.os.Build.VERSION.SDK_INT<24) {
             setup("http://127.0.0.1:8080/v1");
