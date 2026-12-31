@@ -162,7 +162,7 @@ public abstract class ReplyReview {
             body = ReplyQuality.request(prefs.getString("model", defaultModel), role, log, log.indexOf(message),
                     part, playerName(), world(), scene(), direction);
         } catch (JSONException invalid) { notice("无法核对原对话，已保留原文"); return; }
-        ChatApi.Request request = new ChatApi.Request(base, key);
+        ChatApi.Request request = ServicePanel.request(prefs,base,key);
         active = request;
         progress = dialogs.create().setMessage("正在生成预览…").setNegativeButton("停止", (d,w) -> cancel())
                 .setOnCancelListener(d -> cancel()).show();

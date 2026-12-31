@@ -84,6 +84,25 @@ public final class ApiVault {
         return legacy;
     }
 
+    private static final String EXTRA="apiHeaderCiphertext";
+
+    static String headers(SharedPreferences prefs,String base) {
+        if (!prefs.contains(EXTRA) || !base.equals(prefs.getString(BOUND,base))) return "";
+        try { return open(deviceKey(false),"headers\n"+base,prefs.getString(EXTRA,"")); }
+        catch (Exception unavailable) { return ""; }
+    }
+
+    static boolean saveHeaders(SharedPreferences.Editor edit,String base,String value) {
+        if (value.isEmpty()) { edit.remove(EXTRA); return true; }
+        try {
+            SecretKey key=deviceKey(true);
+            String box=seal(key,"headers\n"+base,value);
+            if (!value.equals(open(key,"headers\n"+base,box))) return false;
+            edit.putString(EXTRA,box);
+            return true;
+        } catch (Exception unavailable) { return false; }
+    }
+
     public static void bind(SharedPreferences prefs, EditText address, EditText key) {
         key.setSaveEnabled(false);
         key.setFreezesText(false);

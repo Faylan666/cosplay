@@ -38,6 +38,7 @@ import com.cos.common.ArchiveRecovery;
 import com.cos.common.ArchiveSearch;
 import com.cos.common.CardFiles;
 import com.cos.common.ChatApi;
+import com.cos.common.ServicePanel;
 import com.cos.common.ChatTuning;
 import com.cos.common.ChatOptions;
 import com.cos.common.ChatFlow;
@@ -1641,7 +1642,7 @@ public class MainActivity extends Activity {
         try {
             JSONObject body = speaker == null ? buildStageBody(turnCast) : buildSpeakerBody(speaker, turnCast);
             if (chatStore != null && chatStore.unreadable(aid)) throw new IllegalStateException("聊天读取失败");
-            ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
+            ChatApi.Request request = ServicePanel.request(prefs,getBase(),getKey());
             chatRequest = request;
             setSending(true);
             final int cursor = nextCursor;
@@ -1865,7 +1866,7 @@ public class MainActivity extends Activity {
 
     private void runDiaries(String id, List<DiaryWriter.Job> jobs, boolean manual) {
         if (diaryRequest != null || !id.equals(archName())) return;
-        ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
+        ChatApi.Request request = ServicePanel.request(prefs,getBase(),getKey());
         diaryRequest = request;
         diaryTarget = id;
         DiaryTimestamp timestamp = DiaryTimestamp.now();
@@ -2629,7 +2630,7 @@ public class MainActivity extends Activity {
             if (getKey().isEmpty()) { showSettings(); return; }
             JSONObject body = DiaryPrompt.build(getModel(), entry.role, myName(activeArch), lines, styles(id).optInt(entry.role), entry.storyDay);
             PlotDiary.attach(body,evidence);
-            ChatApi.Request request = new ChatApi.Request(getBase(), getKey());
+            ChatApi.Request request = ServicePanel.request(prefs,getBase(),getKey());
             diaryRequest = request;
             diaryTarget = id;
             toast("正在重新生成日记…");
@@ -3592,38 +3593,12 @@ public class MainActivity extends Activity {
         backupHint.setTextSize(13);
         box.addView(backupHint);
         box = GlassSettings.section(glass, page, "模型服务");
-        final EditText keyEt   = field(box, "API Key", getKey(), true);
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
+        final EditText keyEt   = field(box, "API Key", getKey(), true);
         ApiVault.bind(prefs, baseEt, keyEt);
         final EditText modelEt = field(box, "模型", getModel(), false);
+        ServicePanel service=new ServicePanel(box,glass,this::newDialog,prefs,baseEt,keyEt,modelEt);
         ChatOptions tuning = new ChatOptions(box, prefs);
-        android.widget.Button testButton = new android.widget.Button(this);
-        testButton.setText("测试连接");
-        box.addView(testButton);
-        TextView connectionStatus = new TextView(this);
-        connectionStatus.setTextColor(C_TEXT_SUB);
-        connectionStatus.setText(ChatApi.ADDRESS_HINT);
-        connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        box.addView(connectionStatus);
-        testButton.setOnClickListener(v -> {
-            String base = emptyTo(baseEt.getText().toString(), DEF_BASE);
-            String key = keyEt.getText().toString().trim();
-            String model = emptyTo(modelEt.getText().toString(), DEF_MODEL);
-            if (!ChatApi.canUseBase(base, android.os.Build.VERSION.SDK_INT)) {
-                connectionStatus.setText(ChatApi.ADDRESS_ERROR);
-                return;
-            }
-            testButton.setEnabled(false);
-            connectionStatus.setText("正在测试…");
-            new Thread(() -> {
-                String result = ChatApi.testConnection(base, key, model);
-                ui.post(() -> {
-                    if (isFinishing() || isDestroyed() || !testButton.isAttachedToWindow()) return;
-                    connectionStatus.setText(result);
-                    testButton.setEnabled(true);
-                });
-            }).start();
-        });
         box = GlassSettings.section(glass, page, "记忆与日记");
         final EditText memEt   = field(box, "回忆条数（每次带几篇日记，默认 5）",
                 String.valueOf(prefs.getInt("memoryCount", 5)), false);
@@ -3699,6 +3674,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("保存", null)
                 .show();
+        dialog.setOnDismissListener(d->service.invalidate());
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String base = emptyTo(baseEt.getText().toString(), DEF_BASE);
             if (!ChatApi.canUseBase(base, android.os.Build.VERSION.SDK_INT)) {
@@ -3714,7 +3690,7 @@ public class MainActivity extends Activity {
                 return;
             }
             SharedPreferences.Editor options = prefs.edit();
-            if (!tuning.save(options)) return;
+            if (!service.save(options) || !tuning.save(options)) return;
             String entered = keyEt.getText().toString().trim();
             if (!ApiVault.save(options, base, entered)
                     && !(base.equals(getBase()) && entered.equals(prefs.getString("key","")))) {

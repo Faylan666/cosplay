@@ -31,7 +31,11 @@ public final class GroupRelations {
     public static RoleState promptState(JSONObject base, List<JSONObject> interaction, String name,
                                         String uid, Collection<String> viewers, String direct, boolean alternate) {
         JSONObject scoped = !direct.isEmpty() && direct.equals(uid) ? base : sharedBase(base, viewers);
-        return RoleState.evaluate(scoped, interaction, name, true, alternate, uid);
+        RoleState state=RoleState.evaluate(scoped, interaction, name, true, alternate, uid);
+        // Use proof from the personal record only when both exchanges are visible to this audience.
+        if (scoped!=base) state.includeGrowth(base,interaction,
+                alternate?ReplyChoices.player(interaction)+1:interaction.size(),name,uid);
+        return state;
     }
 
     static RoleState personal(JSONObject base, List<JSONObject> log, String name, String uid) {

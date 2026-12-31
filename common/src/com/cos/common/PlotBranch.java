@@ -46,12 +46,17 @@ public final class PlotBranch {
                 .put("memories", "[]").put("rounds", 0).put("anchor", 0).put("anchors", new JSONObject());
         JSONObject relation = RoleState.read(copy.optString("relation", "{}"));
         if (relation.optInt("after") > turns) copy.put("relation", "{}");
+        else if (relation.has("growth")) {
+            PersonaGrowth.trim(relation,end);
+            copy.put("relation",relation.toString());
+        }
         JSONArray roles = copy.optJSONArray("roles");
         if (roles != null) for (int i = 0; i < roles.length(); i++) {
             JSONObject role = roles.getJSONObject(i);
             role.put("sinceDiary", 0);
             JSONObject base = role.optJSONObject("relation");
             if (base != null && base.optInt("after") > turns) role.remove("relation");
+            else if (base!=null) PersonaGrowth.trim(base,end);
         }
         return copy;
     }
