@@ -177,6 +177,19 @@ final class PlotBoard {
             ui.stretch(ui.button(toolbar,"预览召回",true,this::preview));
         }
         body.removeAllViews();
+        if (player && filter.isEmpty() && search.isEmpty()) {
+            List<Entry> conflicts=PlotReview.conflicts(host);
+            if (!conflicts.isEmpty()) ui.button(body,"核对同名记录 · "+conflicts.size(),false,() -> {
+                String[] labels=new String[conflicts.size()];
+                for (int i=0;i<labels.length;i++) labels[i]=PlotReview.summary(host,conflicts.get(i));
+                ui.pick("同一时刻有不同记录，请核对",labels,i -> PlotReview.compare(host,conflicts.get(i).track));
+            });
+            if (!PlotReview.ignored(host).isEmpty()) ui.button(body,"恢复已忽略的候选",false,() -> {
+                if (!host.current()) return;
+                host.prefs.edit().remove(PlotReview.key(host.id)).apply();
+                host.refreshHints();
+            });
+        }
         if (!enabled) ui.note(body,"当前仅在本机查看。点按「已暂停」可重新启用。");
         if (!search.isEmpty()) ui.button(body,"清除查找 · "+DiaryMemory.excerpt(search,12)+"  ×",false,() -> { search=""; refresh(); });
         matches.clear();
@@ -303,6 +316,14 @@ final class PlotBoard {
                 }));
             }
             if (host.group) ui.button(box,SCENE.equals(e.kind)?"哪些成员受影响？":"谁知道这件事？",false,() -> knowledge(track));
+            if (!e.subject.isEmpty() && !SCENE.equals(e.kind) && !host.snapshot.detached(e))
+                ui.button(box,"核对同名记录、记忆和日记",false,() -> {
+                    detail.dismiss(); PlotReview.compare(host,track);
+                });
+            if (!e.subject.isEmpty() && !SCENE.equals(e.kind))
+                ui.button(box,"管理相关记忆与日记",false,() -> {
+                    detail.dismiss(); PlotSources.open(host,e.subject);
+                });
             ui.button(box,paused?"恢复使用 / 管理":"停用 / 撤销 / 删除",false,() -> manage(detail,track));
         }
         List<Entry> chain=new ArrayList<>(player?host.journal.changes(track):view.changes(track));

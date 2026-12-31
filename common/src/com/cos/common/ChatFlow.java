@@ -14,6 +14,23 @@ public final class ChatFlow {
     private final Runnable cancel;
     private final boolean preview, speed, visible;
     private Runnable worker;
+    private TurnDraft draft;
+    private volatile String received="";
+    private JSONObject sent;
+
+    public void bind(SharedPreferences prefs,String id,java.util.List<JSONObject> rows,String endpoint,String actor) {
+        if (visible) draft=new TurnDraft(prefs,id,rows,endpoint,actor,original);
+    }
+
+    public void checkpoint(boolean force) {
+        if (draft!=null && current.valid()) draft.save(received,force);
+    }
+
+    public JSONObject sent() { return sent; }
+
+    public void complete() {
+        if (draft!=null) draft.discard();
+    }
     private String prefix="", partial="";
 
     public ChatFlow(JSONObject body, ChatApi.Request request, SharedPreferences prefs,
@@ -30,7 +47,16 @@ public final class ChatFlow {
 
     public void start(Runnable worker) throws JSONException {
         this.worker=worker;
-        launch();
+        String saved=draft==null?"":draft.read();
+        if (saved.isEmpty()) { launch(); return; }
+        boolean same=draft.matches();
+        AlertDialog.Builder builder=dialogs.create().setTitle("上次回复未完成")
+                .setMessage((same?"可长按复制片段，或接着上次继续。":"模型、上下文或发言人已变化。可长按复制片段，重新生成将使用当前资料。")+"\n\n"+saved)
+                .setNegativeButton("稍后", (d,i)->stop()).setOnCancelListener(d->stop())
+                .setNeutralButton("重新生成",(d,i)->retry(""));
+        if (same) builder.setPositiveButton("继续生成",(d,i)->retry(saved));
+        android.widget.TextView text=builder.show().findViewById(android.R.id.message);
+        if (text!=null) text.setTextIsSelectable(true);
     }
 
     private JSONObject payload() throws JSONException {
@@ -59,8 +85,10 @@ public final class ChatFlow {
     public String execute(ChatApi.Progress progress) throws Exception {
         long start=System.nanoTime();
         try {
-            String answer=request.execute(payload(),text->{
+            sent=payload();
+            String answer=request.execute(sent,text->{
                 String display=merge(prefix,text);
+                received=display;
                 if (speed) {
                     long elapsed=Math.max(1,(System.nanoTime()-start)/1000000);
                     display+="\n"+text.codePointCount(0,text.length())*1000L/elapsed+" 字/秒";
@@ -79,18 +107,22 @@ public final class ChatFlow {
 
     public boolean recover(Exception failure) {
         if (partial.trim().isEmpty() || !current.valid()) return false;
-        AlertDialog dialog=dialogs.create().setTitle("回复未完成")
-                .setMessage(failure.getMessage()+"\n片段尚未写入存档，取消将丢弃。"+(visible?"\n\n"+partial:""))
+        if (draft!=null) draft.save(partial,true);
+        AlertDialog.Builder builder=dialogs.create().setTitle("回复未完成")
+                .setMessage(failure.getMessage()+"\n片段尚未写入聊天。"+(visible?"\n\n"+partial:""))
                 .setCancelable(false)
                 .setPositiveButton("继续生成",(d,i)->retry(partial))
                 .setNeutralButton("重新生成",(d,i)->retry(""))
-                .setNegativeButton("取消",(d,i)->stop()).show();
+                .setNegativeButton("丢弃",(d,i)->{ if (current.valid()) { complete(); stop(); } });
+        if (draft!=null && !draft.read().isEmpty()) builder.setCancelable(true).setOnCancelListener(d->stop());
+        AlertDialog dialog=builder.show();
         android.widget.TextView message=dialog.findViewById(android.R.id.message);
         if (message!=null) message.setTextIsSelectable(true);
         return true;
     }
 
     private void retry(String text) {
+        received=text;
         prefix=text;
         partial="";
         try { launch(); } catch (JSONException invalid) { stop(); }

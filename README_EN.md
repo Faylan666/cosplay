@@ -23,9 +23,15 @@ Open 设置 → 聊天参数与上下文 to adjust temperature (default 0.8), ma
 
 Enable request previews to inspect the conversation and memories before sending. Cancelling keeps your input. Tap a long message to expand it. Streaming speed is optional. After a stream interruption, continue or try again. Copy any unfinished text you want to keep before closing the dialog.
 
-## Story journal in cos 8.0 and coss 7.0
+## New in cos 8.1 and coss 7.1
 
-You can install the matching APK directly over the published cos 7.9 or coss 6.9. Export a backup first and leave the old app installed.
+Review proposed item changes and rescheduled meetings in 剧情簿. Compare same-name records and exclude outdated memories or diaries individually. Long-press the latest generated reply and select 检查 / 局部重写 → 本轮发送依据 to inspect the messages sent for that reply. These views may contain private information.
+
+A local checkpoint can recover an unfinished visible stream in its original chat. Continuing requires a matching endpoint, speaker and request. Alternate replies and hidden previews are excluded. Checkpoints stay out of backups. Enable 沉浸模式 in settings to collapse the toolbar. [Detailed guide in Chinese](docs/REVIEW-8.1.md).
+
+## Story journal
+
+You can install the matching APK directly over the published cos 8.0 or coss 7.0. Export a backup first and leave the old app installed.
 
 Open 剧情簿 beside the story clock or from 日记. Long-press a message and choose 记入剧情簿 to link a clue, promise, item or story arc to its source. Review local suggestions with 从聊天整理. Track handoffs, set a weather change to start when a task is finished, or preview a jump to the next appointment. A deadline never decides the outcome for you.
 

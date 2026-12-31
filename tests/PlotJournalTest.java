@@ -315,6 +315,11 @@ public final class PlotJournalTest {
         Draft film=draft(ITEM,"刚交给南星");
         film.subject="备用底片"; film.holder="uid_b";
         add(film,true);
+        Draft silver=draft(ITEM,"锁箱用");
+        silver.subject="银钥匙"; silver.holder="uid_b";
+        add(silver,true);
+        excludes(ask("","谁拿着黄铜钥匙？"),"银钥匙","锁箱用");
+        has(ask("","黄铜钥匙和银钥匙在哪里？"),"银钥匙","黄铜钥匙");
         String named=ask("","现在谁拿着底片？");
         has(named,"备用底片","南星");
         excludes(named,"钥匙","阿岚");
@@ -331,6 +336,9 @@ public final class PlotJournalTest {
         appointment.due=PlotTime.parse("2028-02-29","11:00");
         appointment.state="已兑现"; appointment.text="在书店完成补约";
         add(appointment,false);
+        String difference=ask("","这次与上次结果有何不同？");
+        has(difference,"已失约","已兑现","在书店完成补约");
+        excludes(difference,"天台","已取消");
         String recap=ask("","能回顾一下交接约定吗？");
         has(recap,"已失约","已兑现","在书店完成补约","2028-02-28");
         excludes(recap,"天台","已取消");
@@ -349,6 +357,11 @@ public final class PlotJournalTest {
         check(PlotHints.kind("如果我答应你的要求呢？").isEmpty(),"hypothetical commitment");
         check(PlotHints.kind("我的银行卡密码是一条线索").isEmpty(),"sensitive");
         check(ITEM.equals(PlotHints.kind("我把纸条交给你。")),"handoff");
+        for (String line:new String[]{"我还没把铜钥匙还给你","我没交给他","如果交给我","梦见丢失钥匙","你放在抽屉里了吗？","听说他弄丢了钥匙"})
+            check(PlotHints.kind(line).isEmpty(),line);
+        check(PROMISE.equals(PlotHints.kind("我明天把铜钥匙还给你。")),"future handoff");
+        check(ITEM.equals(PlotHints.kind("铜钥匙放回左边抽屉了。")),"storage");
+        check(PROMISE.equals(PlotHints.kind("改到明晚七点吧。")),"reschedule");
     }
 
     public static void main(String[] args) throws Exception {

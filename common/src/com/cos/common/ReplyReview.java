@@ -22,6 +22,29 @@ public abstract class ReplyReview {
     private final List<JSONObject> log;
     private final String defaultBase, defaultModel;
     private ChatApi.Request active;
+    private final java.util.IdentityHashMap<JSONObject,String> lastAnswers=new java.util.IdentityHashMap<>();
+    private String context="";
+
+    // Do not persist a second copy of private prompts. Invalidate on edits and archive switches.
+    public void remember(JSONObject payload) {
+        lastAnswers.clear();
+        int player=ReplyChoices.player(log);
+        if (payload==null || player<0) { context=""; return; }
+        for (int i=player+1;i<log.size();i++) {
+            JSONObject row=log.get(i);
+            lastAnswers.put(row,PlotJournal.fingerprint(row));
+        }
+        StringBuilder text=new StringBuilder("仅本次会话中最近一次成功请求。以下为实际发送的对话资料，无法确定模型具体采用了哪一条。请勿公开分享。");
+        org.json.JSONArray messages=payload.optJSONArray("messages");
+        for (int i=0;messages!=null && i<messages.length();i++) {
+            JSONObject m=messages.optJSONObject(i);
+            if (m==null) continue;
+            String role=m.optString("role");
+            text.append("\n\n").append("system".equals(role)?"设定与记忆":"user".equals(role)?"玩家与本轮提示":"历史回复")
+                    .append(" · ").append(i+1).append("\n").append(m.optString("content"));
+        }
+        context=text.toString();
+    }
     private AlertDialog progress;
 
     public ReplyReview(Activity activity, ChatControls.Dialogs dialogs, SharedPreferences prefs,
@@ -92,6 +115,9 @@ public abstract class ReplyReview {
         info.setMessage(report + "\n\n本机按中文规则检查，可能误判。"
                 + (can ? "可选择一个片段重写，预览后再决定是否替换。"
                 : "仅可重写最新一轮未记入日记的回复，生成期间请稍候。"));
+        if (lastAnswers.containsKey(message) && lastAnswers.get(message).equals(PlotJournal.fingerprint(message)))
+            info.setNeutralButton("本轮发送依据",(d,w) -> dialogs.create().setTitle("本轮发送依据")
+                    .setMessage(context).setPositiveButton("关闭",null).show());
         if (can) info.setPositiveButton("选择重写片段", (d,w) -> choose(message, text));
         info.setNegativeButton("关闭", null).show();
     }
@@ -155,6 +181,7 @@ public abstract class ReplyReview {
     }
 
     public void cancel() {
+        lastAnswers.clear(); context="";
         if (active != null) active.cancel();
         active = null;
         if (progress != null) progress.dismiss();

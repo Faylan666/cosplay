@@ -130,17 +130,23 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - `ArchiveBackup` 的 `plots` 字段包含全部视角，单档导入和加密恢复创建副本后默认暂停剧情簿。通过 `plotsOff_<id>` 重新启用。历史分支按 `at < end` 截断，完整副本不截断。直接创建的本地分支继承原档开关。清空聊天和删除存档会清除相应记录与开关。
 - [用户指南](STORY-JOURNAL.md)介绍操作入口。回归测试覆盖 `PlotJournalTest`、`PlotTrailTest`、`PlotIntegrationTest`、`DiaryScopeTest`、`ChatSearchTest`、`LongChatTest` 和 `ArchiveSetTest`，详见[验证记录](TESTING-8.0.md)。
 
+## cos 8.1 / coss 7.1
+
+- `PlotReview` 按记录名称、剧情时间、状态与原受众比较独立进展。忽略候选按行号和原话指纹保存，仅在本机生效。`PlotSources` 使用原始偏好设置进行写前检查，保留旧有效期或日记记忆模式。
+- `ChatFlow` 与 `TurnDraft` 按存档、消息指纹和请求摘要核对中断片段。普通流式请求最多每 750 毫秒保存一次，后台和错误时另行尝试。仅保存片段和摘要，完整对话请求仅在内存中用于最近回复检查。
+- 见[操作指南](REVIEW-8.1.md)与[验证记录](TESTING-8.1.md)。
+
 ### 覆盖安装检查
 
-检查基线是已发布的 cos 7.9（`com.cos.chat`，64）和 coss 6.9（`com.coss.group`，62）。cos 8.0 和 coss 7.0 的版本号分别为 66 和 64。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
+检查基线是已发布的 cos 8.0（`com.cos.chat`，66）和 coss 7.0（`com.coss.group`，64）。cos 8.1 和 coss 7.1 的版本号分别为 68 和 66。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
 
 在持有原密钥的环境中设置 `KS_FILE`、`KS_ALIAS` 和 `KS_PASS`，将旧版 APK 存入独立目录。以下检查会先核对原始文件散列，再检查两版包名、版本名、版本号、ZIP 对齐、证书 SHA-256 和 v1、v2、v3 签名。失败时请停止发布，保留用户现有安装。
 
 ```bash
-gh release download cos-7.9-coss-6.9 --dir ../published-7.9 --pattern '*.apk'
+gh release download cos-8.0-coss-7.0 --dir ../published-8.0 --pattern '*.apk'
 bash build.sh cos
 bash build.sh coss
-bash scripts/verify-upgrade.sh ../published-7.9
+bash scripts/verify-upgrade.sh ../published-8.0
 ```
 
 在测试设备安装旧包，创建包含私聊、日记和长历史的虚构存档。使用 `adb install -r` 分别安装新版，重新启动并核对存档归属、早期消息、密钥迁移和恢复副本。不要将签名文件、口令或真实存档提交到 Git。若将来改用新的发布密钥，需要保留旧密钥，先验证签名轮换支持情况，并继续为 Android 6 等旧设备提供兼容签名。
