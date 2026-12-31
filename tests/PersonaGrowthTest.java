@@ -61,6 +61,11 @@ public final class PersonaGrowthTest {
         check(RoleState.growthCue("我们一起去吧","我同意。")==3,"cooperation");
         check(RoleState.growthCue("你必须听我的","别替我做决定。")==-2,"coercion");
         check(RoleState.growthCue("我尊重你的选择","谢谢你。")==2,"respect");
+        String returned="今天我把借的笔还给你了。";
+        for (String yes:new String[]{"还齐了，我登记一下。","笔我收下了。","笔是还了，旧账另算。"})
+            check(RoleState.growthCue(returned,yes)==1,"return acknowledged "+yes);
+        for (String no:new String[]{"你确定还齐了吗？","还齐了才怪。","笔没还齐。","我收下了？","如果我收下了。","还齐了？还差两支。","收到了，但我还没原谅你。"})
+            check(RoleState.growthCue(returned,no)==0,"ambiguous return "+no);
         log.clear();
         turn(log,"我尊重你的选择。","我自己会考虑。");
         turn(log,"你可以拒绝。","好。");

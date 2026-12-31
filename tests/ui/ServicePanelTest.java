@@ -29,7 +29,6 @@ public class ServicePanelTest {
         box.setOrientation(LinearLayout.VERTICAL);
         base.setText(url);key.setText("fixture");model.setText("manual");
         for (View v:new View[]{base,key,model}) { box.addView(new TextView(host)); box.addView(v); }
-        ApiVault.bind(prefs,base,key);
         panel=new ServicePanel(box,new GlassTheme(host,prefs,true),()->new AlertDialog.Builder(host),prefs,base,key,model);
         host.setContentView(box);
     }
@@ -47,8 +46,10 @@ public class ServicePanelTest {
     @Test public void selectionIsLocalAndContinuationIsScoped() throws Exception {
         setup("https://example.org/v1");
         assertTrue(find(box,Button.class,"OpenAI").isSelected());
+        assertEquals("fixture",key.getText().toString());
         find(box,Button.class,"Anthropic").performClick();
         assertFalse(prefs.contains(ServicePanel.PROTOCOL));
+        assertEquals("fixture",key.getText().toString());
         SharedPreferences.Editor edit=prefs.edit();
         assertTrue(panel.save(edit));edit.commit();
         assertEquals("ANTHROPIC",prefs.getString(ServicePanel.PROTOCOL,""));

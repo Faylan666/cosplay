@@ -3595,7 +3595,6 @@ public class MainActivity extends Activity {
         box = GlassSettings.section(glass, page, "模型服务");
         final EditText baseEt  = field(box, "Base URL", getBase(), false);
         final EditText keyEt   = field(box, "API Key", getKey(), true);
-        ApiVault.bind(prefs, baseEt, keyEt);
         final EditText modelEt = field(box, "模型", getModel(), false);
         ServicePanel service=new ServicePanel(box,glass,this::newDialog,prefs,baseEt,keyEt,modelEt);
         ChatOptions tuning = new ChatOptions(box, prefs);

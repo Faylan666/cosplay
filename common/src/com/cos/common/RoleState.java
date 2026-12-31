@@ -201,6 +201,9 @@ public final class RoleState {
         return clear.toString();
     }
 
+    private static final Pattern RETURNED=Pattern.compile("还齐了|(?:东西|笔|书|钥匙|物品|它)?我收下了|是还了|已经归还|都还清了");
+    private static final Pattern DENY_RETURN=Pattern.compile("没(?:有)?还|并未|不算|才怪|还差|没收|不收|不代表|还没(?:有)?(?:还|收到|拿到|齐)|不能算|不承认|没有收|没拿到");
+
     // Only completed interactions count. Repeating an apology is never evidence of renewed trust.
     static int growthCue(String user,String reply) {
         if (reply.trim().isEmpty() || !possibleCue(user,"骗谎约叛厌信别必准选管尊勉拒等起工负责守兑按到还爽违")) return 0;
@@ -208,8 +211,12 @@ public final class RoleState {
         if (said.isEmpty() || response.isEmpty()) return 0;
         if (HURT.matcher(said).find()) return -1;
         if (PRESSURE.matcher(said).find()) return -2;
-        if (REPAIR.matcher(said).find() && ACK.matcher(response).find()
-                && !DENY_REPAIR.matcher(response).find() && !REFUSE.matcher(response).find()) return 1;
+        if (REPAIR.matcher(said).find() && !DENY_REPAIR.matcher(response).find()
+                && !REFUSE.matcher(response).find()) {
+            boolean handoff=said.contains("还给你了");
+            if (handoff && DENY_RETURN.matcher(response).find()) return 0;
+            if (ACK.matcher(response).find() || (handoff && RETURNED.matcher(response).find())) return 1;
+        }
         if (SPACE.matcher(said).find()) return 2;
         if (PLAN.matcher(said).find()) {
             if (DISAGREE.matcher(response).find()) return -3;

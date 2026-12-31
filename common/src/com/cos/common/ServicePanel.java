@@ -79,7 +79,8 @@ public final class ServicePanel {
         base.setContentDescription("Base URL");
         model.setSingleLine(true);
         model.setHint("输入模型 ID 或从列表选择");
-        base.setSingleLine(true);
+        base.setSingleLine(true); // Configure before the address watcher so opening settings preserves the key.
+        ApiVault.bind(prefs,base,key);
         base.setHint("https://api.example.com/v1");
         CheckBox show=new CheckBox(box.getContext());
         show.setText("显示密钥");
