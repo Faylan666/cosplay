@@ -12,7 +12,7 @@ public final class PlotStore {
     static String off(String id) { return "plotsOff_"+id; }
 
     public static SharedPreferences.Editor clear(SharedPreferences.Editor edit,String id) {
-        return edit.remove(key(id)).remove(off(id)).remove(PlotTrail.key(id));
+        return edit.remove(TurnDraft.key(id)).remove(PlotReview.key(id)).remove(key(id)).remove(off(id)).remove(PlotTrail.key(id));
     }
 
     static String raw(SharedPreferences prefs,String id) {

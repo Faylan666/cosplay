@@ -130,7 +130,7 @@ public final class PlotDialogs {
         snapshot=PlotSnapshot.read(raw,group,rows);
         journal=snapshot.journal;
         if (!snapshot.error.isEmpty()) { ui.toast(snapshot.error); return; }
-        if (hints==null) hints=PlotHints.candidates(rows,journal);
+        if (hints==null) hints=PlotHints.candidates(rows,journal,PlotReview.ignored(this));
         if (current()) ready.run();
     }
 
@@ -174,6 +174,11 @@ public final class PlotDialogs {
         catch (JSONException | IllegalArgumentException error) { ui.toast(error.getMessage()); }
     }
 
+    void refreshHints() {
+        hints=PlotHints.candidates(rows,journal,PlotReview.ignored(this));
+        if (board!=null) board.refresh();
+    }
+
     void candidates() {
         if (!current()) return;
         if (hints.isEmpty()) {
@@ -182,13 +187,23 @@ public final class PlotDialogs {
             return;
         }
         List<Integer> choices=new ArrayList<>(hints);
-        String[] labels=new String[choices.size()];
-        for (int i=0;i<labels.length;i++) {
+        String[] labels=new String[choices.size()+1];
+        for (int i=0;i<choices.size();i++) {
             JSONObject line=rows.get(choices.get(i));
             labels[i]=PlotHints.kind(ChatApi.string(line,"content"))+" · "
                     +(line.has("privateTo")?"私聊 · ":"")+DiaryMemory.excerpt(PlotHints.quote(line),44);
         }
-        ui.pick("本机候选 · 确认后才记入",labels,i -> fromMessage(choices.get(i)));
+        labels[choices.size()]="批量忽略…";
+        ui.pick("本机候选 · 确认后才记入",labels,i -> {
+            if (i<choices.size()) { fromMessage(choices.get(i)); return; }
+            List<Integer> selected=new ArrayList<>();
+            ui.dialogs.create().setTitle("忽略选中的候选")
+                    .setMultiChoiceItems(Arrays.copyOf(labels,choices.size()),null,(d,k,checked) -> {
+                        if (checked) selected.add(choices.get(k));
+                        else selected.remove(choices.get(k));
+                    }).setPositiveButton("忽略",(d,w) -> PlotReview.ignore(this,selected))
+                    .setNegativeButton("取消",null).show();
+        });
     }
 
     boolean exclude(int index, boolean skip) {
@@ -207,15 +222,28 @@ public final class PlotDialogs {
         }
         String suggestion=PlotHints.kind(content);
         List<String> actions=new ArrayList<>();
-        if (!suggestion.isEmpty()) actions.add("新建"+suggestion);
+        List<Entry> related=new ArrayList<>();
+        if (!suggestion.isEmpty()) {
+            for (String track:journal.tracks()) {
+                Entry e=fact(track);
+                if (!journal.paused(track) && !snapshot.detached(e) && PlotReview.related(e,suggestion,content))
+                    related.add(e);
+            }
+            for (Entry e:related)
+                actions.add((related.size()>1?"同名待选":"建议更新")+" · "+PlotReview.summary(this,e));
+            actions.add("新建"+suggestion);
+        }
         actions.add("选择记录类型");
         if (journal.size()>0) {
             actions.add("更新已有进展");
             if (group) actions.add("作为转述或澄清的原话");
         }
+        if (hints.contains(line)) actions.add("忽略这条候选");
         ui.pick("第 "+(line+1)+" 条 · "+DiaryMemory.excerpt(content,24),actions.toArray(new String[0]),i -> {
             String choice=actions.get(i);
-            if (choice.startsWith("新建")) edit("",suggestion,RECORD,line);
+            if (i<related.size()) edit(related.get(i).track,suggestion,RECORD,line);
+            else if (choice.startsWith("忽略")) PlotReview.ignore(this,Collections.singletonList(line));
+            else if (choice.startsWith("新建")) edit("",suggestion,RECORD,line);
             else if (choice.startsWith("选择")) create(line);
             else selectTrack(line,choice.startsWith("作为"));
         });
@@ -227,7 +255,7 @@ public final class PlotDialogs {
             Entry e=fact(track);
             if (SCENE.equals(e.kind) || journal.paused(track) || snapshot.detached(e)) continue;
             tracks.add(track);
-            titles.add(e.kind+" · "+(e.subject.isEmpty()?DiaryMemory.excerpt(e.text,32):e.subject));
+            titles.add(PlotReview.summary(this,e));
         }
         if (tracks.isEmpty()) { ui.toast("没有可更新的记录"); return; }
         Collections.reverse(tracks);

@@ -41,6 +41,8 @@ import com.cos.common.ChatApi;
 import com.cos.common.ChatTuning;
 import com.cos.common.ChatOptions;
 import com.cos.common.ChatFlow;
+import com.cos.common.FocusBar;
+import com.cos.common.TurnDraft;
 import com.cos.common.PlotBranch;
 import com.cos.common.PlotStore;
 import com.cos.common.PlotDialogs;
@@ -206,6 +208,7 @@ public class MainActivity extends Activity {
     private View retryRow;
 
     private ChatApi.Request chatRequest;
+    private ChatFlow activeFlow;
     private ChatApi.Request diaryRequest;
     private String diaryTarget;
     /** 设置框里的场景输入框（导入后回填用） */
@@ -981,6 +984,7 @@ public class MainActivity extends Activity {
         bar.addView(barBtn("设置", C_TEXT_SUB, v -> showSettings()));
         root.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FocusBar.attach(root,bar,titleView,prefs,C_PRIMARY);
 
         // 在场角色条
         castBar = new TextView(this);
@@ -1194,6 +1198,7 @@ public class MainActivity extends Activity {
         removePreview();
         removeTyping();
         navigator.showLatestPage();
+        if (!sending && !generatingChoice && TurnDraft.pending(prefs,archName(),log)) offerRetry();
     }
 
     private void renderPage(int from, int end) {
@@ -1313,7 +1318,19 @@ public class MainActivity extends Activity {
         if (ChatApi.lastUserMessage(log).isEmpty()) return;
         if (retryRow != null) msgContainer.removeView(retryRow);
         android.widget.Button button = new android.widget.Button(this);
-        button.setText("重试回复");
+        boolean unfinished=TurnDraft.pending(prefs,archName(),log);
+        button.setText(unfinished?"查看未完成回复 · 长按丢弃":"重试回复");
+        if (unfinished) button.setOnLongClickListener(v -> {
+            String archive=archName();
+            newDialog().setTitle("丢弃未完成的回复？").setMessage("保留已发送的消息。")
+                    .setPositiveButton("丢弃",(d,w) -> {
+                        if (!sending && archive.equals(archName())) {
+                            TurnDraft.clear(prefs,archive);
+                            offerRetry();
+                        }
+                    }).setNegativeButton("返回",null).show();
+            return true;
+        });
         button.setOnClickListener(v -> sendReply(true));
         retryRow = button;
         msgContainer.addView(button);
@@ -1333,6 +1350,7 @@ public class MainActivity extends Activity {
     }
 
     private void stopReply() {
+        TurnDraft.clear(prefs,archName());
         cancelChat();
         renderLog();
         offerRetry();
@@ -1563,7 +1581,9 @@ public class MainActivity extends Activity {
         if (retryRow != null) msgContainer.removeView(retryRow);
         retryRow = null;
         generatingChoice = alternate;
+        if (!retry) TurnDraft.clear(prefs,aid);
         if (retry) {
+            setSending(true);
             renderLog();
         } else {
             if (navigator.needsRefresh(1)) renderLog();
@@ -1630,12 +1650,14 @@ public class MainActivity extends Activity {
             boolean streamPreview = who != null || turnCast.size() == cast.size();
             ChatFlow flow = new ChatFlow(body, request, prefs, this::newDialog,
                     () -> isCurrent(generation, aid), () -> {
-                        chatRequest = null;
+                        chatRequest = null; activeFlow=null;
                         setSending(false);
                         removeTyping();
                         removePreview();
                         offerRetry();
                     }, streamPreview);
+            activeFlow=flow;
+            if (!generatingChoice) flow.bind(prefs,aid,log,getBase(),who==null?"":who);
             flow.start(() -> runTurn(flow, who, generation, aid, cursor,
                     orderRevision, requestedSpeaker, fallbackSpeaker, streamPreview));
         } catch (Exception e) {
@@ -1690,6 +1712,7 @@ public class MainActivity extends Activity {
         try {
             String rawAnswer = flow.execute(text -> ui.post(() -> {
                 if (!streamPreview || !isCurrent(generation, aid)) return;
+                flow.checkpoint(false);
                 removeTyping();
                 if (previewRow == null) {
                     previewRow = bubble("assistant", who == null ? "" : who, text, true);
@@ -1701,7 +1724,7 @@ public class MainActivity extends Activity {
             }));
             ui.post(() -> {
                 if (!isCurrent(generation, aid)) return;
-                chatRequest = null;
+                chatRequest = null; activeFlow=null;
                 setSending(false);
                 removeTyping();
                 removePreview();
@@ -1750,6 +1773,8 @@ public class MainActivity extends Activity {
                     catch (org.json.JSONException ignored) { }
                 }
                 commitTurn(turn);
+                flow.complete();
+                review.remember(flow.sent());
                 if (generatingChoice) {
                     generatingChoice = false;
                     return;
@@ -1770,7 +1795,7 @@ public class MainActivity extends Activity {
                     removePreview();
                     return;
                 }
-                chatRequest = null;
+                chatRequest = null; activeFlow=null;
                 setSending(false);
                 removeTyping();
                 removePreview();
@@ -2083,8 +2108,13 @@ public class MainActivity extends Activity {
         JSONArray msgs = buildMessages(sb.toString());
         if (!direct && msgs.length()>1) {
             JSONObject last = msgs.getJSONObject(msgs.length()-1);
-            if ("user".equals(last.optString("role")))
-                last.put("content",last.getString("content")+"\n【本轮发言人】由"+r.name+"回应，直接写正文。历史中其他成员说的“我”指他们自己。");
+            if ("user".equals(last.optString("role"))) {
+                String content=last.getString("content");
+                String identity="\n【本轮发言人】你是"+r.name+"。只写你自己的正文，不写署名或频道标签。历史中其他成员说的“我”指他们自己。";
+                if (content.contains("持有") || content.contains("谁拿") || content.contains("在谁"))
+                    identity+="物品在别人手里时，用对方名字或第三人称回答，不替持有人说“在我这”。";
+                last.put("content",content+identity);
+            }
         }
         if (direct && msgs.length()>1) {
             JSONObject last = msgs.getJSONObject(msgs.length()-1);
@@ -3103,6 +3133,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (sending && activeFlow!=null) activeFlow.checkpoint(true);
         saveDraft();
         privacy.pause();
         super.onPause();
@@ -3553,6 +3584,7 @@ public class MainActivity extends Activity {
         darkCb.setPadding(0, dp(12), 0, dp(4));
         box.addView(darkCb);
 
+        android.widget.CheckBox compact=FocusBar.setting(box,prefs,C_TEXT_MAIN);
         privacy.addSettings(box, this::newDialog);
         TextView backupHint = new TextView(this);
         backupHint.setText("已关闭系统备份。换机或卸载前，请在「存档 → 备份 / 恢复存档」导出。");
@@ -3676,7 +3708,7 @@ public class MainActivity extends Activity {
             }
             int mem = parseInt(memEt.getText().toString(), 5, 0, 30);
             int every = parseInt(everyEt.getText().toString(), 6, 1, 100);
-            boolean themeChanged = design.changed() || darkCb.isChecked() != wasDark;
+            boolean themeChanged = compact.isChecked()!=prefs.getBoolean(FocusBar.KEY,false) || design.changed() || darkCb.isChecked() != wasDark;
             if (themeChanged && sending) {
                 toast("请等回复结束再切换界面风格");
                 return;
@@ -3699,6 +3731,7 @@ public class MainActivity extends Activity {
                     .putBoolean("diaryOnDayChange",splitCb.isChecked())
                     .putBoolean(StoryRecall.ENABLED, recap.isChecked())
                     .putBoolean(ReplyReview.AUTO, checks.isChecked())
+                    .putBoolean(FocusBar.KEY, compact.isChecked())
                     .putInt("pace", pace.getCheckedRadioButtonId() - 100)
                     .putBoolean("guestEnabled", guestCb.isChecked())
                     .putInt("sanitizeLevel", sanValues[chosenSan[0]])
@@ -3789,7 +3822,7 @@ public class MainActivity extends Activity {
         generatingChoice = false;
         removePreview();
         if (chatRequest != null) chatRequest.cancel();
-        chatRequest = null;
+        chatRequest = null; activeFlow=null;
         setSending(false);
         removeTyping();
     }

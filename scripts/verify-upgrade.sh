@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare both Android packages with the actual published 7.9 / 6.9 APKs.
+# Compare both Android packages with the actual published 8.0 / 7.0 APKs.
 set -euo pipefail
 if [[ $# -lt 1 || $# -gt 2 ]]; then
     echo "用法: bash scripts/verify-upgrade.sh 旧版目录 [新版目录]" >&2
@@ -30,12 +30,12 @@ check() {
 (
     cd "$old"
     sha256sum -c <<'SUMS'
-89f806e4a13d18c1b13652545cfb0caba54d1624860793237dcb9da3d2287668  cos.apk
-a210f45d06fc7922d3bda5fe9a927af1d6dea45dd842aed52a0fdf8d6a63bbcb  coss.apk
+2862386bfa2e9d9b87a69e7458912e351dfaf7e43c9774d28880fb75d30a12f3  cos.apk
+c00833f23e90c5f12e222ba97af1e5d6f6298cebf5a6a6eae3e961d318d17710  coss.apk
 SUMS
 )
-check "$old/cos.apk" com.cos.chat 7.9 64
-check "$old/coss.apk" com.coss.group 6.9 62
-check "$new/cos.apk" com.cos.chat 8.0 66
-check "$new/coss.apk" com.coss.group 7.0 64
+check "$old/cos.apk" com.cos.chat 8.0 66
+check "$old/coss.apk" com.coss.group 7.0 64
+check "$new/cos.apk" com.cos.chat 8.1 68
+check "$new/coss.apk" com.coss.group 7.1 66
 sha256sum "$new/cos.apk" "$new/coss.apk"

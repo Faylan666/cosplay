@@ -276,9 +276,11 @@ public final class StoryBook {
             ranked.get(score).add(line);
         }
         StringBuilder out = new StringBuilder();
+        Set<String> supplied = new HashSet<>();
         int n = 0;
         for (List<String> group : ranked.values()) for (String line : group) {
             if (n >= 6) break;
+            if (!supplied.add(line)) continue;
             if (n++ == 0) out.append("【长期记忆】\n");
             out.append(line).append('\n');
         }

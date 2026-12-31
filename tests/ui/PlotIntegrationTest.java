@@ -210,6 +210,8 @@ public class PlotIntegrationTest {
         String shared=last((JSONObject)call("buildStageBody",cast));
         assertTrue(shared,shared.contains("玩家本人") && shared.contains("25分钟") && shared.contains("23:30"));
         assertFalse(shared.contains("群里还没提过"));
+        String spoken=last((JSONObject)call("buildSpeakerBody",cast.get(1),cast));
+        assertTrue(spoken,spoken.contains("你是风铃") && spoken.contains("第三人称"));
         assertEquals(question,source.getString("content"));
         key.addressed(PERSON,Collections.singleton("a-1"));
         key.holder="a-1";
@@ -616,5 +618,115 @@ public class PlotIntegrationTest {
             ArchiveBackup.validate(copy.put("plots","{\"version\":100}"),"cos");
             fail("unknown format");
         } catch (JSONException expected) { assertTrue(expected.getMessage().contains("剧情簿")); }
+    }
+
+    @Test public void ignoredSuggestionsFollowExactSource() throws Exception {
+        launch(false,false);
+        JSONObject line=say("我明天把铜钥匙还给你。","");
+        call("showPlots",(Object)null);
+        AlertDialog home=dialog();
+        get(home,"从聊天整理 · 1").performClick();
+        choose(dialog(),0);
+        AlertDialog choice=dialog();
+        assertEquals("新建约定",choice.getListView().getAdapter().getItem(0));
+        choose(choice,choice.getListView().getCount()-1);
+        assertEquals(0,book().size());
+        assertTrue(PlotHints.candidates(rows,book(),prefs.getStringSet(PlotReview.key("home"),null)).isEmpty());
+        line.put("content","我已经把铜钥匙放回抽屉了。");
+        assertEquals(1,PlotHints.candidates(rows,book(),prefs.getStringSet(PlotReview.key("home"),null)).size());
+        get(home,"恢复已忽略的候选").performClick();
+        assertFalse(prefs.contains(PlotReview.key("home")));
+    }
+
+    @Test public void compareOnlyMatchingAudienceAndInstant() throws Exception {
+        launch(true,false);
+        say("这是我的钥匙。","");
+        Draft d=new Draft().addressed(ROOM,Arrays.asList("a-1","b-2"));
+        d.kind=ITEM; d.subject="铜钥匙"; d.day="2028-02-28"; d.time="23:30"; d.text="玩家带着";
+        Entry one=add(d,"");
+        d.holder="a-1"; d.text="林舟带着";
+        Entry two=add(d,"");
+        assertTrue(PlotReview.conflict(one,two));
+        d.time="23:31";
+        assertFalse(PlotReview.conflict(one,add(d,"")));
+        d.time="23:30";
+        d.addressed(PERSON,Collections.singleton("a-1"));
+        assertFalse(PlotReview.conflict(one,add(d,"")));
+        call("showPlots",(Object)null);
+        AlertDialog home=dialog();
+        get(home,"核对同名记录 · 2").performClick();
+        choose(dialog(),0);
+        confirm();
+        assertTrue(book().paused(one.track));
+        assertFalse(book().paused(two.track));
+        assertEquals(4,book().size());
+    }
+
+    @Test public void sourceExclusionsAreReversibleAndRevisionChecked() throws Exception {
+        launch(true,false);
+        String key="memories_home";
+        String diary="diary_home";
+        JSONObject row=new JSONObject().put("text","银钥匙在甲手里").put("locked",true)
+                .put("ownerId","a-1").put("visibility","personal").put("expiresAt",4102444800000L);
+        String raw=new JSONArray().put(row).toString();
+        prefs.edit().putString(key,raw).commit();
+        PlotSources choice=PlotSources.find(key,raw,false,"银钥匙").get(0);
+        assertFalse(choice.restore);
+        assertTrue(choice.apply(prefs));
+        assertFalse(choice.apply(prefs));
+        String changed=prefs.getString(key,"");
+        JSONObject muted=new JSONArray(changed).getJSONObject(0);
+        assertTrue(StoryBook.expired(muted,System.currentTimeMillis()));
+        assertEquals("a-1",muted.getString("ownerId"));
+        PlotSources restore=PlotSources.find(key,changed,false,"银钥匙").get(0);
+        assertTrue(restore.restore);
+        assertTrue(restore.apply(prefs));
+        assertEquals(raw,prefs.getString(key,""));
+        String entries=new JSONArray().put(new JSONObject().put("content","我的银钥匙")
+                .put("memoryMode",DiaryMemory.PINNED).put("ownerId","a-1")).toString();
+        prefs.edit().putString(diary,entries).commit();
+        assertTrue(PlotSources.find(diary,entries,true,"银钥匙").get(0).apply(prefs));
+        String quiet=prefs.getString(diary,"");
+        assertEquals(DiaryMemory.EXCLUDED,new JSONArray(quiet).getJSONObject(0).getInt("memoryMode"));
+        PlotSources undo=PlotSources.find(diary,quiet,true,"银钥匙").get(0);
+        assertTrue(undo.apply(prefs));
+        assertEquals(entries,prefs.getString(diary,""));
+        prefs.edit().putString(diary,"[]").commit();
+        assertFalse(undo.apply(prefs));
+        assertEquals("[]",prefs.getString(diary,""));
+    }
+
+    @Test public void proposedStorageCannotMoveBeforeConfirmation() throws Exception {
+        launch(false,false);
+        say("先保管铜钥匙。","");
+        Draft draft=new Draft();
+        draft.kind=ITEM; draft.subject="铜钥匙"; draft.text="还在玩家手里";
+        Entry key=add(draft,"");
+        JSONObject line=say("铜钥匙已经放回书桌左边的抽屉里了。","");
+        call("showPlots",line);
+        choose(dialog(),0);
+        assertEquals("书桌左边的抽屉里",((EditText)get(dialog(),"存放地点")).getText().toString());
+        confirm();
+        assertEquals(1,book().size());
+        confirm();
+        assertEquals(2,book().size());
+        Entry result=book().changes(key.track).get(1);
+        assertEquals("存放",result.state);
+        assertEquals("书桌左边的抽屉里",result.place);
+        assertTrue(result.matches(line));
+    }
+
+    @Test public void pendingRestartsInOriginalChatWithoutAutoSend() throws Exception {
+        launch(true,false);
+        JSONObject msg=say("你还记得吗？","a-1");
+        new TurnDraft(prefs,"home",rows,"base","林舟",new JSONObject()).save("不能公开的片段",true);
+        call("renderLog");
+        assertNotNull(field("retryRow"));
+        assertFalse((Boolean)field("sending"));
+        assertEquals(1,rows.size());
+        msg.put("privateTo","b-2");
+        call("renderLog");
+        assertNull(field("retryRow"));
+        assertEquals(1,rows.size());
     }
 }

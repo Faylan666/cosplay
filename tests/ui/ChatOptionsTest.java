@@ -86,4 +86,67 @@ public class ChatOptionsTest {
         assertEquals(1024,tuning.output);
         assertEquals(0.8,tuning.temperature,0.001);
     }
+
+    @Test public void pendingBoundToTurnAudienceAndRequest() throws Exception {
+        prefs.edit().clear().commit();
+        JSONObject user=row("user","钥匙在哪？").put("privateTo","a");
+        java.util.List<JSONObject> rows=java.util.Collections.singletonList(user);
+        JSONObject body=new JSONObject().put("model","a").put("messages",new JSONArray().put(user));
+        TurnDraft first=new TurnDraft(prefs,"home",rows,"https://example.org/v1","甲",body);
+        first.save("私下说的片段",true);
+        assertTrue(TurnDraft.pending(prefs,"home",rows));
+        assertFalse(TurnDraft.pending(prefs,"copy",rows));
+        assertFalse(prefs.getString(TurnDraft.key("home"),"").contains("钥匙在哪"));
+        TurnDraft again=new TurnDraft(prefs,"home",rows,"https://example.org/v1","甲",body);
+        assertEquals("私下说的片段",again.read());
+        assertTrue(again.matches());
+        assertFalse(new TurnDraft(prefs,"home",rows,"https://example.org/v1","乙",body).matches());
+        assertFalse(new TurnDraft(prefs,"home",rows,"https://other.invalid","甲",body).matches());
+        assertFalse(new TurnDraft(prefs,"home",rows,"https://example.org/v1","甲",body.put("model","b")).matches());
+        user.put("privateTo","b");
+        assertFalse(TurnDraft.pending(prefs,"home",rows));
+        assertEquals("",new TurnDraft(prefs,"home",rows,"https://example.org/v1","甲",body).read());
+        user.remove("privateTo");
+        assertFalse(TurnDraft.pending(prefs,"home",rows));
+        PlotStore.clear(prefs.edit(),"home").commit();
+        assertEquals("",first.read());
+    }
+
+    @Test public void restartRequiresChoiceAndPreview() throws Exception {
+        prefs.edit().clear().putBoolean("chatPreview",true).commit();
+        JSONObject user=row("user","先等一下");
+        java.util.List<JSONObject> rows=java.util.Collections.singletonList(user);
+        JSONObject body=new JSONObject().put("messages",new JSONArray().put(user));
+        new TurnDraft(prefs,"one",rows,"base","甲",body).save("上次的半句话",true);
+        ChatFlow flow=new ChatFlow(body,new ChatApi.Request("https://example.org","test"),
+                prefs,()->new AlertDialog.Builder(activity),()->true,()->{},true);
+        flow.bind(prefs,"one",rows,"base","甲");
+        flow.start(()->fail("unexpected network request"));
+        AlertDialog recover=ShadowAlertDialog.getLatestAlertDialog();
+        assertEquals("继续生成",recover.getButton(-1).getText().toString());
+        recover.getButton(-1).performClick();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        AlertDialog preview=ShadowAlertDialog.getLatestAlertDialog();
+        String text=((TextView)preview.findViewById(android.R.id.message)).getText().toString();
+        assertTrue(text.contains("上次的半句话") && text.contains("断线续写"));
+        assertEquals(1,body.getJSONArray("messages").length());
+        assertTrue(TurnDraft.pending(prefs,"one",rows));
+        flow.complete();
+        assertFalse(TurnDraft.pending(prefs,"one",rows));
+    }
+
+    @Test public void focusExitLeavesOtherControlsVisible() {
+        prefs.edit().putBoolean(FocusBar.KEY,true).commit();
+        LinearLayout root=new LinearLayout(activity);
+        TextView title=new TextView(activity);
+        root.addView(title);
+        FocusBar.attach(root,title,title,prefs,0xff555555);
+        TextView exit=(TextView)root.getChildAt(1);
+        title.setText("林舟");
+        assertTrue(exit.getText().toString().contains("林舟"));
+        assertEquals(android.view.View.GONE,title.getVisibility());
+        exit.performClick();
+        assertEquals(android.view.View.VISIBLE,title.getVisibility());
+        assertFalse(prefs.getBoolean(FocusBar.KEY,true));
+    }
 }

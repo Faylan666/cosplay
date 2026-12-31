@@ -68,6 +68,14 @@ final class PlotEditor {
         }
         if (source!=null) {
             draft.text=PlotHints.quote(source);
+            if (record && ITEM.equals(kind)) {
+                String location=PlotHints.storage(ChatApi.string(source,"content"));
+                if (!location.isEmpty()) {
+                    draft.state="存放";
+                    draft.place=location;
+                    draft.holder="";
+                }
+            }
             if (record && PROMISE.equals(kind)) {
                 PlotTime then=PlotTime.now(host.clock(uid).atLine(line));
                 PlotTime suggested=PlotHints.due(ChatApi.string(source,"content"),then);
@@ -116,6 +124,10 @@ final class PlotEditor {
         if (!record && eligible.isEmpty()) { ui.toast("没有符合条件的在场接收人"); return; }
         LinearLayout box=ui.form();
         String heading=record?(previous==null?"新建":"更新")+draft.kind:draft.mode;
+        if (inherited && previous!=null)
+            ui.note(box,"上次记录 · "+PlotReview.summary(host,previous));
+        if (source!=null && record && (ITEM.equals(draft.kind)||PROMISE.equals(draft.kind)))
+            ui.note(box,"原话只作依据。请核对持有人、地点或履约结果，未来计划和问句不能证明已交接。");
         if (source!=null)
             ui.note(box,"关联第 "+(draft.line+1)+" 条"+(source.has("privateTo")?"私聊":"消息")+"。原话或可见范围变化后，这条记录会暂停使用。");
         if (!record) {
