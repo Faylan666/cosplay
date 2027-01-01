@@ -264,12 +264,23 @@ public final class RoleState {
         apologized=false;
     }
 
+    // The two non-literal player rules (habit, repair) always start
+    // with 我. Only refusal/acceptance and mood can originate in a reply
+    // without any matching player rule. The actual rules still run in order.
+    private static final LiteralGroups PLAYER_PHRASES=new LiteralGroups(
+            HURT.pattern(),PRESSURE.pattern(),SPACE.pattern(),SORRY.pattern(),PEACE.pattern(),
+            CARE.pattern(),THANKS.pattern(),WORRY.pattern(),PLAN.pattern());
+    private static final LiteralGroups RESPONSE_PHRASES=new LiteralGroups(
+            "没发生|信|原谅|和好|生气|道歉|我很开心|我很高兴|我很失望");
+
     private void apply(String user, String reply) {
         if (FLASHBACK.matcher(user).region(0,Math.min(800,user.length())).lookingAt()) return;
         interactions++;
         int extra=cooling==0?0:StoryDay.coolingSteps(user);
-        if (!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤必准选管尊勉拒等起工负责平习通每般向从偏最喝吃过守兑按到还爽违")
-                && !possibleCue(reply, "谅和气信歉开心兴望同反决定赞配起办")) {
+        if ((!possibleCue(user, "骗谎约叛厌信别错歉对和谅支陪欢乎感谢亏辛难累怕病舒伤必准选管尊勉拒等起工负责平习通每般向从偏最喝吃过守兑按到还爽违")
+                && !possibleCue(reply, "谅和气信歉开心兴望同反决定赞配起办"))
+                || user.length()<=800 && reply.length()<=800 && user.indexOf('我')<0
+                        && PLAYER_PHRASES.find(user)==0 && RESPONSE_PHRASES.find(reply)==0) {
             settle(extra);
             return;
         }
