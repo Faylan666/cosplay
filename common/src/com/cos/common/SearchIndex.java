@@ -10,7 +10,6 @@ import java.util.regex.*;
  */
 final class SearchIndex {
     private final Map<Integer,Page> pages=new HashMap<>();
-    private static final int MAX_PAGES=5000;
     private final String player, main;
     private final Map<String,String> members;
     private int epoch;
@@ -25,11 +24,12 @@ final class SearchIndex {
         return this.player.equals(player) && this.main.equals(main) && Objects.equals(this.members,members);
     }
 
-    static final class Page {
-        final Map<String,Long> speakers=new LinkedHashMap<>();
-        private final BitSet terms=new BitSet(4096);
-        private boolean complexCase;
-        private long stars;
+    static final class Terms {
+        final BitSet bits;
+        boolean complexCase;
+
+        Terms() { this(new BitSet(4096),false); }
+        Terms(BitSet bits,boolean complex) { this.bits=bits; complexCase=complex; }
 
         private static int ascii(char c) { return c>='A' && c<='Z' ? c+32 : c; }
 
@@ -41,12 +41,7 @@ final class SearchIndex {
             return (ascii(text.charAt(i-2))*961+ascii(a)*31+ascii(b))&4095;
         }
 
-        void add(String body,String speaker) { add(body,speaker,false,0); }
-
-        void add(String body,String speaker,boolean favorite,int bit) {
-            Long old=speakers.get(speaker);
-            speakers.put(speaker,(old==null?0:old) | (1L<<bit));
-            if (favorite) stars|=1L<<bit;
+        void add(String body) {
             for (int i=0;i<body.length();i++) {
                 char c=body.charAt(i);
                 // ICU may fold non-ASCII characters into ASCII. Only prune
@@ -56,7 +51,7 @@ final class SearchIndex {
                         || Character.isSurrogate(c))) complexCase=true;
                 if (i==0) continue;
                 int k=key(body,i);
-                if (k>=0) terms.set(k);
+                if (k>=0) bits.set(k);
             }
         }
 
@@ -64,9 +59,33 @@ final class SearchIndex {
             for (int i=1;i<query.length();i++) {
                 if (complexCase && query.charAt(i)<128) continue;
                 int k=key(query,i);
-                if (k>=0 && !terms.get(k)) return false;
+                if (k>=0 && !bits.get(k)) return false;
             }
             return true;
+        }
+
+    }
+
+    static final class Page {
+        final Map<String,Long> speakers=new LinkedHashMap<>();
+        final Terms terms;
+        final boolean collectTerms;
+        private long stars;
+
+        Page() { this(null); }
+        Page(HistoryPages.Summary source) {
+            collectTerms=source==null;
+            terms=collectTerms ? new Terms() : source.terms;
+        }
+
+        boolean possible(String query) { return terms.possible(query); }
+        void add(String body,String speaker) { add(body,speaker,false,0); }
+
+        void add(String body,String speaker,boolean favorite,int bit) {
+            Long old=speakers.get(speaker);
+            speakers.put(speaker,(old==null?0:old) | (1L<<bit));
+            if (favorite) stars|=1L<<bit;
+            if (collectTerms) terms.add(body);
         }
 
         long candidates(String name,boolean favorites) {
@@ -113,7 +132,7 @@ final class SearchIndex {
     private synchronized Page get(int number) { return pages.get(number); }
 
     private synchronized void complete(int number,Page page,int revision) {
-        if (epoch!=revision || pages.size()>=MAX_PAGES || page.speakers.size()>24) return;
+        if (epoch!=revision || pages.size()>=HistoryPages.MAX_PAGES || page.speakers.size()>24) return;
         for (String label:page.speakers.keySet()) if (label.length()>160) return;
         pages.put(number,page);
     }
@@ -130,10 +149,17 @@ final class SearchIndex {
             if (Thread.currentThread().isInterrupted() || revision()!=revision) return hits;
             int page=(end-1)/PagedChat.PAGE, first=page*PagedChat.PAGE;
             Page saved=get(page);
-            if (saved!=null) {
-                names.addAll(saved.speakers.keySet());
-                long bits=saved.candidates(name,favorites);
-                if (bits!=0 && saved.possible(keyword)) {
+            HistoryPages.Summary info=saved==null ? rows.summary(first) : null;
+            if (saved==null && info==null && end-first==PagedChat.PAGE) {
+                // A legacy archive builds the same hints as pages are read.
+                rows.get(first);
+                info=rows.summary(first);
+            }
+            if (saved!=null || info!=null && names==null && name==null) {
+                if (names!=null) names.addAll(saved.speakers.keySet());
+                long bits=saved!=null ? saved.candidates(name,favorites) : favorites ? info.stars : HistoryPages.FULL;
+                Terms terms=saved!=null ? saved.terms : info.terms;
+                if (bits!=0 && terms.possible(keyword)) {
                     while (bits!=0) {
                         int bit=63-Long.numberOfLeadingZeros(bits);
                         int i=first+bit;
@@ -143,7 +169,7 @@ final class SearchIndex {
                     }
                 }
             } else {
-                Page building=new Page();
+                Page building=new Page(info);
                 for (int i=end-1;i>=first;i--) {
                     if (Thread.currentThread().isInterrupted()) return hits;
                     ChatSearch.Row row=row(rows,i);
@@ -152,11 +178,12 @@ final class SearchIndex {
                     if (matcher==null) hits.add(i,0,0);
                     else match(hits,matcher,row.body,i);
                 }
-                names.addAll(building.speakers.keySet());
+                if (names!=null) names.addAll(building.speakers.keySet());
                 if (end-first==PagedChat.PAGE) complete(page,building,revision);
             }
             end=first;
         }
+        rows.flushHints();
         return hits;
     }
 

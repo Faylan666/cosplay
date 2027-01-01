@@ -58,8 +58,23 @@ public final class StoryDay {
         return DiaryMemory.excerpt(value,60);
     }
 
+    // The exact grammar is the final check. The fast path only rejects
+    // characters that cannot begin a heading, including its optional prefix.
+    private static boolean couldStart(String text) {
+        if (text.isEmpty()) return false;
+        char c=text.charAt(0);
+        return "【（([＊*#剧日时转今现更第次翌隔半几睡凌清早上中下傍晚深一夜午黄零二两三四五六七八九十".indexOf(c)>=0
+                || Character.isHighSurrogate(c) || Character.isDigit(c) || Character.isWhitespace(c) || Character.isSpaceChar(c) || c=='\u0085';
+    }
+
+    static boolean candidate(String content) {
+        String text=content.substring(0,Math.min(120,content.length())).trim();
+        return couldStart(text) && HEAD.matcher(text).find();
+    }
+
     private static Matcher heading(String content) {
         String text = content.substring(0,Math.min(120,content.length())).trim();
+        if (!couldStart(text)) return null;
         Matcher head = HEAD.matcher(text);
         if (!head.find()) return null;
         String token = head.group(2);
@@ -271,7 +286,7 @@ public final class StoryDay {
         private final List<JSONObject> rows;
         private final Collection<String> viewers;
         private final String direct;
-        private final Map<Integer,Moment> manual = new HashMap<>();
+        private final NavigableMap<Integer,Moment> manual = new TreeMap<>();
         private Cursor cursor = new Cursor();
 
         public Clock(List<JSONObject> rows, Collection<String> viewers, String direct, JSONArray timeline) {
@@ -310,8 +325,25 @@ public final class StoryDay {
         private Moment read(int index) {
             Map.Entry<Integer,Moment> change=cursor.changes.floorEntry(index);
             Moment day=change==null ? EMPTY : change.getValue();
+            PagedChat paged=rows instanceof PagedChat ? (PagedChat)rows : null;
             while (cursor.end<=index) {
                 int i=cursor.end;
+                HistoryPages.Summary summary=paged==null ? null : paged.summary(i);
+                if (summary!=null) {
+                    // The next visible player line can clear a move or warning
+                    // even if it contains no heading. Never skip a manual date.
+                    long mask=viewers!=null && summary.excludes(direct) ? 0 :
+                            day.moved || !day.warning.isEmpty() ? summary.clockUsers : summary.headings;
+                    int bit=i%PagedChat.PAGE;
+                    long pending=mask>>>bit;
+                    int skip=pending==0 ? PagedChat.PAGE-bit : Long.numberOfTrailingZeros(pending);
+                    if (skip>0) {
+                        int stop=Math.min(index+1,i+skip);
+                        Integer manualAt=manual.ceilingKey(i);
+                        if (manualAt!=null) stop=Math.min(stop,manualAt);
+                        if (stop>i) { cursor.end=stop; continue; }
+                    }
+                }
                 JSONObject row=rows.get(i);
                 if (rows instanceof PagedChat && ((PagedChat)rows).broken())
                     return EMPTY;

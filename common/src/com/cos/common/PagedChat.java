@@ -122,6 +122,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
         new Thread(() -> {
             try {
                 work.run(copy);
+                copy.flushHints();
                 main.post(() -> {
                     if (version == revision() && !broken) {
                         checkpoints.putAll(copy.checkpoints);
@@ -226,8 +227,11 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
                 : page.optJSONObject(index - first);
     }
 
+    void hints(HistoryPages.Storage store) { pages.attach(store); }
+    void flushHints() { if (!broken) pages.flush(pagesEpoch); }
+
     HistoryPages.Summary summary(int index) {
-        return index<prefix ? pages.get(index/PAGE) : null;
+        return index>=0 && index/PAGE<prefix/PAGE ? pages.get(pagesEpoch,index/PAGE) : null;
     }
 
     static boolean hidden(List<JSONObject> rows,int index,String direct) {
@@ -275,8 +279,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
             memories.clear();
             dayCursors.clear();
             checkpoints.clear();
-            pagesEpoch=pages.edit(index/PAGE,false);
         }
+        pagesEpoch=pages.edit(index/PAGE,false);
         cache.remove(index / PAGE * PAGE);
         modCount++;
     }

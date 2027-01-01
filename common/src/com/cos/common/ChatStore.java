@@ -90,6 +90,16 @@ public final class ChatStore {
             return count;
         }
 
+        private volatile boolean hasHints;
+
+        @Override public void onOpen(SQLiteDatabase db) {
+            hasHints=PageHints.initialize(db);
+        }
+
+        PageHints hints(String token) {
+            return hasHints ? new PageHints(this,writes,token) : null;
+        }
+
         Database(Context context) { super(context, "chat.db", null, 1); }
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE lines (chat TEXT, seq INTEGER, part INTEGER, data TEXT NOT NULL,"
@@ -163,6 +173,7 @@ public final class ChatStore {
                     "SELECT MAX(seq) FROM lines WHERE chat=?", new String[]{raw});
             if (size <= 0 || end != size - 1) throw new JSONException("聊天记录不连续");
             ((PagedChat)log).open(size, (from, to) -> rows(raw, from, to), () -> failed = id);
+            ((PagedChat)log).hints(database.hints(raw));
         } else {
             JSONArray rows = read(id);
             for (int i = 0; i < rows.length(); i++) log.add(rows.getJSONObject(i));
@@ -173,8 +184,10 @@ public final class ChatStore {
     }
 
     private void attach(List<JSONObject> log, String token, String id) {
-        if (log instanceof PagedChat)
+        if (log instanceof PagedChat) {
             ((PagedChat)log).persisted((from, to) -> rows(token, from, to), () -> failed = id);
+            ((PagedChat)log).hints(database.hints(token));
+        }
     }
 
     private void schedule(String id, String raw, List<JSONObject> log) {
@@ -226,7 +239,10 @@ public final class ChatStore {
             favoriteOnly=old.toString().equals(message.toString());
         }
         replace(token, index, index + 1, messages::get, false);
-        if (messages instanceof PagedChat) ((PagedChat)messages).changed(index,favoriteOnly);
+        if (messages instanceof PagedChat) {
+            ((PagedChat)messages).changed(index,favoriteOnly);
+            ((PagedChat)messages).hints(database.hints(token));
+        }
     }
 
     public void save(String id, List<JSONObject> messages, boolean tail) throws JSONException {
@@ -334,7 +350,15 @@ public final class ChatStore {
     }
 
     void discard(String token) {
-        try { database.getWritableDatabase().delete("lines", "chat=?", new String[]{token}); }
+        try {
+            SQLiteDatabase db=database.getWritableDatabase();
+            db.beginTransaction();
+            try {
+                db.delete("lines","chat=?",new String[]{token});
+                database.writes.incrementAndGet();
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
         catch (RuntimeException ignored) { /* Never erase the authoritative preference. */ }
     }
 
@@ -428,11 +452,16 @@ public final class ChatStore {
     private void verify(String token,JSONArray messages,ArchiveFiles.Progress progress) throws JSONException {
         int size=messages.length();
         if (size==0) return;
+        PageHints hints=database.hints(token);
+        java.util.Map<Integer,HistoryPages.Summary> pages=new java.util.HashMap<>();
         try {
             scan(token,0,size,(i,text)->{
                 if (progress!=null && i%PagedChat.PAGE==0) progress.update(size+i);
                 if (!text.equals(messages.getJSONObject(i).toString())) throw new JSONException("存档校验失败");
+                if (hints!=null && (i+1)%PagedChat.PAGE==0 && pages.size()<HistoryPages.MAX_PAGES)
+                    pages.put(i/PagedChat.PAGE,new HistoryPages.Summary(messages,i+1-PagedChat.PAGE));
             });
+            if (hints!=null) hints.save(pages);
         } catch (java.io.IOException cancelled) { throw new JSONException("已取消"); }
     }
 

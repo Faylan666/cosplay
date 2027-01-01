@@ -271,14 +271,15 @@ public final class ChatSearch {
                 Set<String> names=new LinkedHashSet<>();
                 names.add("全部发言");
                 List<Hit> local=snapshot==null ? find(rows,keyword,name,starred) : null;
-                SearchIndex.Matches hits=snapshot==null ? null : index.find(snapshot,keyword,name,starred,names,epoch);
+                SearchIndex.Matches hits=snapshot==null ? null :
+                        index.find(snapshot,keyword,name,starred,choose || name!=null ? names : null,epoch);
                 if (!Thread.currentThread().isInterrupted()) query.post(() -> {
                     if (revision!=version) return;
                     if (paged!=null && (chatVersion!=paged.revision() || !paged.owns(index))) {
                         refresh(choose);
                         return;
                     }
-                    if (snapshot!=null) {
+                    if (snapshot!=null && (choose || name!=null)) {
                         options=names.toArray(new String[0]);
                         selection=name==null ? 0 : Arrays.asList(options).indexOf(name);
                         if (selection<0) {
