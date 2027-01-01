@@ -17,6 +17,13 @@ import java.util.*;
 public final class ChatApi {
     private ChatApi() {}
 
+    // Bound each JSON response or SSE event, and the accumulated reply, but
+    // not the total size of the SSE envelope (which may include reasoning).
+    private static final int MAX_RESPONSE=8*1024*1024;
+    private static void limit(int length) throws IOException {
+        if (length>MAX_RESPONSE) throw new IOException("API 响应过大，请缩短回复后重试");
+    }
+
     public static final String ADDRESS_HINT = "请使用 HTTPS。Android 7.0 起仅允许 localhost、127.0.0.1 和模拟器宿主地址 10.0.2.2 使用 HTTP。";
 
     public static final String ADDRESS_ERROR = "服务地址无效。"+ADDRESS_HINT;
@@ -233,6 +240,29 @@ public final class ChatApi {
             return cancelled;
         }
 
+        private void checkCancelled() throws IOException {
+            if (isCancelled() || Thread.currentThread().isInterrupted()) throw new IOException("请求已中断");
+        }
+
+        private BufferedReader response(HttpURLConnection conn) throws IOException {
+            // BufferedReader.readLine() on an unbounded line would otherwise
+            // allocate the entire response before the size check.
+            return new BufferedReader(new java.io.FilterReader(new InputStreamReader(
+                    conn.getInputStream(),StandardCharsets.UTF_8)) {
+                int pending;
+                @Override public int read(char[] chars,int start,int length) throws IOException {
+                    checkCancelled();
+                    int n=super.read(chars,start,length);
+                    for (int i=start;i<start+n;i++) {
+                        char c=chars[i];
+                        if (c=='\n' || c=='\r') pending=0;
+                        else if (++pending>MAX_RESPONSE) limit(pending);
+                    }
+                    return n;
+                }
+            });
+        }
+
         public String execute(JSONObject body, Progress progress) throws Exception {
             return execute(body, progress, 20_000, progress == null ? 120_000 : 180_000);
         }
@@ -251,23 +281,27 @@ public final class ChatApi {
                         : "application/json");
 
                 byte[] payload = wire(body).toString().getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(payload.length);
                 try (OutputStream out = conn.getOutputStream()) {
                     out.write(payload);
                 }
                 int status = conn.getResponseCode();
                 // Providers may echo credentials or the prompt in their error bodies.
                 if (status < 200 || status >= 300) throw new HttpError(status);
-                try (BufferedReader in = new BufferedReader(new InputStreamReader(
-                        conn.getInputStream(), StandardCharsets.UTF_8))) {
+                try (BufferedReader in = response(conn)) {
                     String line;
                     do {
                         line = in.readLine();
                         if (line == null) throw new IOException("API 返回了空响应");
                         if (line.startsWith("\uFEFF")) line = line.substring(1);
                     } while (line.trim().isEmpty());
-                    if (streaming && !line.trim().startsWith("{")) return readEvents(in, line, progress, streamed,protocol);
+                    if (streaming && !line.trim().startsWith("{")) return readEvents(in,line,progress,streamed,protocol,this);
                     StringBuilder json = new StringBuilder(line);
-                    while ((line = in.readLine()) != null) json.append('\n').append(line);
+                    while ((line=in.readLine())!=null) {
+                        limit(json.length()+1+line.length());
+                        json.append('\n').append(line);
+                    }
+                    checkCancelled();
                     return protocol==ModelProtocol.OPENAI ? readMessage(json.toString()) : protocol.text(new JSONObject(json.toString()));
                 } catch (JSONException invalid) {
                     throw new IOException("API 返回格式无效");
@@ -315,32 +349,58 @@ public final class ChatApi {
         return message == null ? "" : string(message, "content").trim();
     }
 
-    private static String readEvents(BufferedReader in, String line, Progress progress, StringBuilder answer, ModelProtocol protocol) throws Exception {
+    // A proxy may split one JSON object into many data lines, or omit
+    // blank lines between complete objects. Parse each completed object once.
+    private static final class EventData {
+        final StringBuilder buffer=new StringBuilder();
+        int depth;
+        char quote;
+        boolean escaped;
+        boolean append(String fragment) throws IOException {
+            limit(buffer.length()+fragment.length()+(buffer.length()>0?1:0));
+            if (buffer.length()>0) { buffer.append('\n'); escaped=false; }
+            buffer.append(fragment);
+            for (int i=0;i<fragment.length();i++) {
+                char c=fragment.charAt(i);
+                if (quote!=0) {
+                    if (escaped) escaped=false;
+                    else if (c=='\\') escaped=true;
+                    else if (c==quote) quote=0;
+                } else if (c=='"' || c=='\'') quote=c;
+                else if (c=='{' || c=='[') depth++;
+                else if (c=='}' || c==']') depth--;
+                if (depth<0 || depth>512) throw new IOException("API 返回了无效的流式数据");
+            }
+            return buffer.length()>0 && quote==0 && depth==0;
+        }
+    }
+
+    private static String readEvents(BufferedReader in,String line,Progress progress,StringBuilder answer,
+                                     ModelProtocol protocol,Request request) throws Exception {
         String type="";
-        StringBuilder event = new StringBuilder();
+        EventData event=new EventData();
         long lastUpdate = 0;
         do {
+            request.checkCancelled();
             if (line.startsWith("event:")) type=line.substring(6).trim();
             if (line.startsWith("data:")) {
-                if (event.length() > 0) event.append('\n');
-                event.append(line.substring(5).trim());
-                String data = event.toString();
-                if (protocol==ModelProtocol.OPENAI && "[DONE]".equals(data)) return answer.toString().trim();
-                if (!data.isEmpty()) {
+                String fragment=line.substring(5).trim();
+                if (protocol==ModelProtocol.OPENAI && event.buffer.length()==0 && "[DONE]".equals(fragment))
+                    return answer.toString().trim();
+                if (event.append(fragment)) {
                     JSONObject chunk;
-                    try {
-                        chunk = new JSONObject(data);
-                    } catch (JSONException incompleteEvent) {
-                        continue;
-                    }
-                    event.setLength(0);
+                    try { chunk=new JSONObject(event.buffer.toString()); }
+                    catch (JSONException invalid) { throw new IOException("API 返回了无效的流式数据"); }
+                    event.buffer.setLength(0);
                     if (protocol!=ModelProtocol.OPENAI) {
                         int before=answer.length();
                         boolean finished=protocol.event(chunk,type,answer);
+                        limit(answer.length());
                         type="";
                         if (finished) {
-                            if (answer.toString().trim().isEmpty()) throw new IOException("模型未返回正文");
-                            return answer.toString().trim();
+                            String complete=answer.toString().trim();
+                            if (complete.isEmpty()) throw new IOException("模型未返回正文");
+                            return complete;
                         }
                         long now=System.nanoTime();
                         if (answer.length()>before && (lastUpdate==0 || now-lastUpdate>=50_000_000L)) {
@@ -361,6 +421,7 @@ public final class ChatApi {
                     if (delta != null) {
                         String piece = string(delta, "content");
                         if (!piece.isEmpty()) {
+                            limit(answer.length()+piece.length());
                             answer.append(piece);
                             long now = System.nanoTime();
                             if (lastUpdate == 0 || now - lastUpdate >= 50_000_000L) {
@@ -369,11 +430,12 @@ public final class ChatApi {
                             }
                         }
                     }
+                    request.checkCancelled();
                     checkFinish(reason);
                     // 部分兼容服务用 finish_reason 结束回复，但仍保持 HTTP 连接。
                     if (!reason.isEmpty() && !"null".equals(reason)) return answer.toString().trim();
                 }
-            } else if (line.isEmpty() && event.length() > 0) {
+            } else if (line.isEmpty() && event.buffer.length() > 0) {
                 throw new IOException("API 返回了无效的流式数据");
             }
         } while ((line = in.readLine()) != null);
