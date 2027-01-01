@@ -184,10 +184,11 @@ public final class RoleState {
         } catch (org.json.JSONException e) { throw new IllegalStateException(e); }
     }
 
+    private static final Pattern APOLOGY=Pattern.compile("^(对不起|我很抱歉|是我的错|我错了)[，,]");
     private static String speech(String raw) {
         String text = raw.substring(0, Math.min(raw.length(), 800));
         if (FLASHBACK.matcher(text).find()) return "";
-        text=text.replaceFirst("^(对不起|我很抱歉|是我的错|我错了)[，,]","$1。");
+        text=APOLOGY.matcher(text).replaceFirst("$1。");
         if (text.contains("“") || text.contains("「") || text.contains("（") || text.contains("(")
                 || text.contains("【") || text.contains("\"")) text = QUOTE.matcher(text).replaceAll(" ");
         if (text.indexOf('，') >= 0 || text.indexOf(',') >= 0)
@@ -414,6 +415,7 @@ public final class RoleState {
     }
 
     public static int turnCount(List<JSONObject> log) {
+        if (log instanceof PagedChat) return ((PagedChat)log).turnCount();
         int count = 0;
         for (JSONObject line : log) if (isUser(line)) count++;
         return count;
@@ -461,8 +463,7 @@ public final class RoleState {
         if (source != null && source.paged()) {
             int cursor = ReplyChoices.player(log);
             if (cursor < 0) return state;
-            String key = new JSONArray().put(base.toString()).put(name).put(uid).put(group)
-                    .put(scoped == null ? "" : scoped.scope).toString();
+            String key = checkpointKey(base,name,uid,group,scoped);
             Checkpoint saved = source.checkpoints.get(key);
             if (saved != null && saved.cursor <= cursor) {
                 from = saved.cursor;
@@ -483,61 +484,121 @@ public final class RoleState {
         return state;
     }
 
-    private static RoleState replay(RoleState state, int after, List<JSONObject> log, int from, int end,
-                                    String name, boolean group, String uid) {
-        String user = "";
-        int addressLength = 0;
-        boolean seen = false, first = false, addressed = false;
-        StringBuilder replies = new StringBuilder();
-        Set<String> speakers = new HashSet<>();
-        JSONObject previous = null;
-        for (int i = from; i <= end; i++) {
-            JSONObject line = i < end ? log.get(i) : null;
-            if (line != null && line.length() == 0) continue;
-            if (line == null || isUser(line)) {
-                if (state.enabled && !state.locked && state.turns > after && replies.length() > 0) {
-                    boolean direct = !group || (addressLength > 0 ? addressed
-                            : !user.trim().startsWith("@") && (first || user.contains("你们") || user.contains("大家")));
-                    if (direct) state.apply(user, replies.toString());
-                }
-                if (line == null) break;
-                state.turns++;
-                user = ChatApi.string(line, "content").trim();
-                seen = first = addressed = false;
-                addressLength = 0;
-                replies.setLength(0);
-                previous = null;
-                if (group && state.enabled && !state.locked && state.turns > after) {
+    /** A cold group has the same stream of visible turns for every participant.
+     * Read it once while keeping the checkpoint and decisions of each role separate. */
+    private static final class Participant {
+        final RoleState state;
+        final int after, from;
+        final String name, uid;
+        final StringBuilder replies=new StringBuilder();
+        boolean listening, first, addressed;
+
+        Participant(RoleState state,int after,int from,String name,String uid) {
+            this.state=state;
+            this.after=after;
+            this.from=from;
+            this.name=name;
+            this.uid=uid;
+        }
+
+        void finish(String user,boolean group,int addressLength) {
+            if (!listening || replies.length()==0) return;
+            boolean direct=!group || (addressLength>0 ? addressed
+                    : !user.startsWith("@") && (first || user.contains("你们") || user.contains("大家")));
+            if (direct) state.apply(user,replies.toString());
+        }
+
+        boolean start(int index) {
+            if (index<from) return false;
+            state.turns++;
+            first=addressed=false;
+            replies.setLength(0);
+            listening=state.enabled && !state.locked && state.turns>after;
+            return listening;
+        }
+    }
+
+    private static String checkpointKey(JSONObject base,String name,String uid,boolean group,SceneAccess.Scoped scoped) {
+        return new JSONArray().put(base.toString()).put(name).put(uid).put(group)
+                .put(scoped==null?"":scoped.scope).toString();
+    }
+
+    static void prepareGroup(List<JSONObject> bases,SceneAccess.Scoped log,List<String> names,List<String> ids) {
+        int cursor=ReplyChoices.player(log);
+        if (cursor<=0) return;
+        PagedChat source=log.log;
+        List<Participant> active=new java.util.ArrayList<>();
+        List<String> keys=new java.util.ArrayList<>();
+        int start=cursor;
+        for (int i=0;i<names.size();i++) {
+            JSONObject base=bases.get(i);
+            String key=checkpointKey(base,names.get(i),ids.get(i),true,log);
+            Checkpoint saved=source.checkpoints.get(key);
+            if (saved!=null && saved.cursor==cursor) continue;
+            boolean resume=saved!=null && saved.cursor<cursor;
+            int from=resume?saved.cursor:0;
+            RoleState state=resume?saved.state.copy():new RoleState(base);
+            active.add(new Participant(state,Math.max(0,base.optInt("after")),from,names.get(i),ids.get(i)));
+            keys.add(key);
+            start=Math.min(start,from);
+        }
+        if (active.isEmpty()) return;
+        replay(active,log,start,cursor,true);
+        if (!source.broken()) for (int i=0;i<active.size();i++)
+            source.checkpoints.put(keys.get(i),new Checkpoint(cursor,active.get(i).state));
+    }
+
+    private static void replay(RoleState state,int after,List<JSONObject> log,int from,int end,
+                               String name,boolean group,String uid) {
+        replay(java.util.Collections.singletonList(new Participant(state,after,from,name,uid)),log,from,end,group);
+    }
+
+    private static void replay(List<Participant> roles,List<JSONObject> log,int from,int end,boolean group) {
+        String user="";
+        int addressLength=0;
+        Set<String> speakers=new HashSet<>();
+        JSONObject previous=null;
+        boolean listening=false;
+        for (int i=from;i<=end;i++) {
+            JSONObject line=i<end ? log.get(i) : null;
+            if (line!=null && line.length()==0) continue;
+            if (line==null || isUser(line)) {
+                for (Participant role:roles) role.finish(user,group,addressLength);
+                if (line==null) break;
+                user=ChatApi.string(line,"content").trim();
+                previous=null;
+                addressLength=0;
+                listening=false;
+                for (Participant role:roles) listening|=role.start(i);
+                if (group && listening) {
                     speakers.clear();
-                    for (int j = i + 1; j < end; j++) {
-                        JSONObject next = log.get(j);
-                        if (next.length() == 0) continue;
+                    for (int j=i+1;j<end;j++) {
+                        JSONObject next=log.get(j);
+                        if (next.length()==0) continue;
                         if (isUser(next)) break;
                         if (!"narrator".equals(next.optString("who"))) speakers.add(next.optString("name"));
                     }
                 }
-            } else if (state.enabled && !state.locked && state.turns > after && !"narrator".equals(line.optString("who"))) {
-                String speaker = ChatApi.string(line, "name");
-                boolean matches = !uid.isEmpty() && line.has("speakerId")
-                        ? uid.equals(line.optString("speakerId")) : speaker.equals(name) || (!group && speaker.isEmpty());
-                if (!seen) {
-                    first = matches;
-                    seen = true;
+            } else if (listening && !"narrator".equals(line.optString("who"))) {
+                String speaker=ChatApi.string(line,"name");
+                boolean addressed=group && speaker.length()>addressLength && (user.contains("@"+speaker)
+                        || user.startsWith(speaker+"，") || user.startsWith(speaker+","));
+                if (addressed) addressLength=speaker.length();
+                boolean peer=group && speakers.size()>1 && GroupRelations.memberReply(line,previous,speakers);
+                for (Participant role:roles) {
+                    if (!role.listening) continue;
+                    boolean matches=!role.uid.isEmpty() && line.has("speakerId")
+                            ? role.uid.equals(line.optString("speakerId")) : speaker.equals(role.name) || !group && speaker.isEmpty();
+                    if (previous==null) role.first=matches;
+                    if (addressed) role.addressed=matches;
+                    if (matches && role.replies.length()<800 && !peer) {
+                        String content=ChatApi.string(line,"content");
+                        role.replies.append(content,0,Math.min(800,content.length())).append('\n');
+                    }
                 }
-                if (group && speaker.length() > addressLength && (user.contains("@" + speaker)
-                        || user.startsWith(speaker + "，") || user.startsWith(speaker + ","))) {
-                    addressed = matches;
-                    addressLength = speaker.length();
-                }
-                if (matches && replies.length() < 800
-                        && (!group || speakers.size() < 2 || !GroupRelations.memberReply(line, previous, speakers))) {
-                    String content = ChatApi.string(line, "content");
-                    replies.append(content, 0, Math.min(800, content.length())).append('\n');
-                }
-                previous = line;
+                previous=line;
             }
         }
-        return state;
     }
 
     static String level(int score) {

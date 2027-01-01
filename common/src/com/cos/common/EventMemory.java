@@ -41,12 +41,13 @@ public final class EventMemory {
     final List<Event> entries = new ArrayList<>();
     final Map<Integer,Integer> superseded = new HashMap<>();
     private final Map<String,Event> latest = new HashMap<>();
-    private final String scope;
+    final String scope;
+    private final EventMemory fallback;
     private final int end, visibleCount;
     private final String prepared;
     private final StoryDay.Cursor checkpoint;
 
-    private static String scope(Collection<String> viewers, String direct, JSONArray timeline) {
+    static String scope(Collection<String> viewers, String direct, JSONArray timeline) {
         return new JSONArray().put(viewers == null ? null : new JSONArray(viewers)).put(direct).put(timeline == null ? new JSONArray() : timeline).toString();
     }
 
@@ -60,6 +61,24 @@ public final class EventMemory {
         if (!HINT.matcher(s).find()) return "";
         String kind = MemoryRules.clue(s);
         return "偏好".equals(kind) ? "日常偏好" : kind;
+    }
+
+    // Keep a single pre-tail checkpoint, never a chain of prior conversations.
+    // A changed last reply can affect quotations but not the earlier prefix.
+    private EventMemory(EventMemory source,int end,int count,StoryDay.Cursor clock) {
+        this.end=end;
+        scope=source.scope;
+        visibleCount=count;
+        entries.addAll(source.entries);
+        latest.putAll(source.latest);
+        superseded.putAll(source.superseded);
+        checkpoint=clock.checkpoint();
+        prepared=null;
+        fallback=null;
+    }
+
+    EventMemory before(int at) {
+        return end<=at ? this : fallback!=null && fallback.end<=at ? fallback : null;
     }
 
     private EventMemory(List<JSONObject> rows, int end, List<String> viewers, String direct,
@@ -77,7 +96,12 @@ public final class EventMemory {
         }
         // Do not advance a clock shared with the UI or inherit dates from another audience.
         clock.resume(resume ? prior.checkpoint.checkpoint() : new StoryDay.Cursor());
+        EventMemory backup=resume ? prior.fallback : null;
+        int checkpointAt=end-2*PagedChat.PAGE;
+        if (checkpointAt>0 && checkpointAt<start && (backup==null || backup.end<checkpointAt-PagedChat.PAGE))
+            backup=new EventMemory(prior,start,count,clock.cursor());
         for (int i = start; i < end; i++) {
+            if (i==checkpointAt && i>0) backup=new EventMemory(this,i,count,clock.cursor());
             JSONObject row = rows.get(i);
             String day = clock.row(i);
             if (viewers != null && !SceneAccess.visible(row, viewers, direct)) continue;
@@ -105,6 +129,7 @@ public final class EventMemory {
         }
         if (entries.size() > CAP) compact();
         visibleCount=count;
+        fallback=backup;
         checkpoint = clock.cursor().checkpoint();
         JSONObject last = end == 0 ? null : rows.get(end-1);
         String query = last != null && (viewers == null || SceneAccess.visible(last,viewers,direct))
@@ -143,7 +168,7 @@ public final class EventMemory {
 
     static EventMemory scan(List<JSONObject> rows, int end, List<String> viewers, String direct,
                             JSONArray timeline, EventMemory prior) {
-        return new EventMemory(rows, end, viewers, direct, timeline, prior);
+        return new EventMemory(rows, end, viewers, direct, timeline, prior==null ? null : prior.before(end));
     }
 
     boolean active(Event e) { return !e.omitted && !superseded.containsKey(e.at); }

@@ -252,6 +252,12 @@ public final class StoryDay {
             return seed;
         }
 
+        void truncate(int from) {
+            if (end<=from) return;
+            changes.tailMap(from).clear();
+            end=from;
+        }
+
         void publish(Cursor delta) {
             if (delta.end <= end) return;
             if (end == 0) changes = delta.changes;

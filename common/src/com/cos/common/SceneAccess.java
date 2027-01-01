@@ -40,6 +40,16 @@ public final class SceneAccess {
         final int end, limit;
         List<JSONObject> rows;
         String recap;
+        // Keep at most three short scoped windows. Do not pin giant messages.
+        boolean small() {
+            int remaining=256*1024;
+            for (JSONObject row:rows) {
+                remaining-=ChatApi.string(row,"content").length();
+                if (remaining<0 || row.has("otherReplies")) return false;
+            }
+            return true;
+        }
+
         Window(List<String> viewers, String direct, int end, int limit) {
             this.viewers = viewers;
             this.direct = direct;
@@ -54,13 +64,29 @@ public final class SceneAccess {
         Window cached = log instanceof PagedChat ? ((PagedChat) log).window : null;
         if (cached != null && cached.rows != null && cached.end == end && cached.limit == limit
                 && cached.direct.equals(direct) && cached.viewers.equals(viewers)) return cached.rows;
+        return extend(log,viewers,direct,end,limit,null);
+    }
+
+    // Only append to a previously filtered prefix of this exact audience. A
+    // correction, rewind or archive switch discards those windows first.
+    static List<JSONObject> extend(List<JSONObject> log,Collection<String> viewers,String direct,
+                                   int end,int limit,Window prior) {
         List<JSONObject> rows = new ArrayList<>();
-        for (int i = Math.min(end, log.size()) - 1; i >= 0 && rows.size() < limit; i--) {
+        int first=prior==null ? 0 : prior.end;
+        for (int i = Math.min(end, log.size()) - 1; i >= first && rows.size() < limit; i--) {
+            if (PagedChat.hidden(log,i,direct)) {
+                i-=i%PagedChat.PAGE;
+                continue;
+            }
             JSONObject row = log.get(i);
             if (visible(row, viewers, direct)) rows.add(row);
         }
         Collections.reverse(rows);
-        return rows;
+        if (prior==null || rows.size()>=limit) return rows;
+        int at=Math.max(0,prior.rows.size()-(limit-rows.size()));
+        List<JSONObject> result=new ArrayList<>(prior.rows.subList(at,prior.rows.size()));
+        result.addAll(rows);
+        return result;
     }
 
     static final class Scoped extends AbstractList<JSONObject> {
@@ -78,6 +104,10 @@ public final class SceneAccess {
         }
         public int size() { return log.size(); }
         public JSONObject get(int i) {
+            HistoryPages.Summary info=log.summary(i);
+            if (info!=null && info.excludes(direct))
+                return turns && (info.players & 1L<<(i%PagedChat.PAGE))!=0
+                        ? StoryBook.put(new JSONObject(),"who","user") : new JSONObject();
             JSONObject line = log.get(i);
             if (visible(line, viewers, direct)) return line;
             if (turns && "user".equals(line.optString("who", line.optString("role"))))

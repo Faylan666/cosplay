@@ -1626,8 +1626,7 @@ public class MainActivity extends Activity {
                 PlotStore.prepare(prefs,aid,true,copy);
                 PlotStore.replay(prefs,aid,copy,viewers,target,cutoff,dates,-1);
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
-                for (int i = 0; i < names.size(); i++)
-                    GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
+                GroupRelations.prepare(bases,view,names,ids,viewers,target);
             }, () -> {
                 if (isCurrent(generation, aid))
                     startTurn(chosen, turnCast, who, generation, aid, cursor, requestedSpeaker);

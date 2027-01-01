@@ -1,39 +1,166 @@
 package com.cos.common;
 
 import java.util.*;
+import java.util.regex.*;
 
-/** Session-local page index. Hash collisions cause an extra page read, never a match.
- * Index exact CJK pairs; leave Unicode case folding and final offsets to Pattern. */
+/**
+ * Bounded, archive-local search accelerators. A hash is only evidence for
+ * skipping a page. Final verification and UTF-16 offsets always use the
+ * original visible body and the same Unicode matching rules as short chats.
+ */
 final class SearchIndex {
-    private final Map<Integer, Page> pages = new HashMap<>();
+    private final Map<Integer,Page> pages=new HashMap<>();
+    private static final int MAX_PAGES=5000;
+    private final String player, main;
+    private final Map<String,String> members;
+    private int epoch;
+
+    SearchIndex(String player,String main,Map<String,String> members) {
+        this.player=player;
+        this.main=main;
+        this.members=members;
+    }
+
+    boolean matches(String player,String main,Map<String,String> members) {
+        return this.player.equals(player) && this.main.equals(main) && Objects.equals(this.members,members);
+    }
 
     static final class Page {
-        final Set<String> speakers = new LinkedHashSet<>();
-        private final BitSet pairs = new BitSet(8192);
+        final Map<String,Long> speakers=new LinkedHashMap<>();
+        private final BitSet terms=new BitSet(4096);
+        private boolean complexCase;
+        private long stars;
 
-        private static int pair(String text, int i) {
-            char a = text.charAt(i - 1), b = text.charAt(i);
-            if (a < 0x3400 || a > 0x9fff || b < 0x3400 || b > 0x9fff) return -1;
-            return (a * 257 + b) & 8191;
+        private static int ascii(char c) { return c>='A' && c<='Z' ? c+32 : c; }
+
+        private static int key(String text,int i) {
+            char a=text.charAt(i-1), b=text.charAt(i);
+            if (a>=0x3400 && a<=0x9fff && b>=0x3400 && b<=0x9fff)
+                return (a*257+b)&4095;
+            if (i<2 || a>127 || b>127 || text.charAt(i-2)>127) return -1;
+            return (ascii(text.charAt(i-2))*961+ascii(a)*31+ascii(b))&4095;
         }
 
-        void add(String body, String speaker) {
-            speakers.add(speaker);
-            for (int i = 1; i < body.length(); i++) {
-                int key = pair(body, i);
-                if (key >= 0) pairs.set(key);
+        void add(String body,String speaker) { add(body,speaker,false,0); }
+
+        void add(String body,String speaker,boolean favorite,int bit) {
+            Long old=speakers.get(speaker);
+            speakers.put(speaker,(old==null?0:old) | (1L<<bit));
+            if (favorite) stars|=1L<<bit;
+            for (int i=0;i<body.length();i++) {
+                char c=body.charAt(i);
+                // ICU may fold non-ASCII characters into ASCII. Only prune
+                // ASCII trigrams when the page cannot have such a mapping.
+                if (c>127 && !(c>=0x3400 && c<=0x9fff || c>=0x3000 && c<=0x303f
+                        || c>=0xff01 && c<=0xff0f || c>=0xff1a && c<=0xff20
+                        || Character.isSurrogate(c))) complexCase=true;
+                if (i==0) continue;
+                int k=key(body,i);
+                if (k>=0) terms.set(k);
             }
         }
 
         boolean possible(String query) {
-            for (int i = 1; i < query.length(); i++) {
-                int key = pair(query, i);
-                if (key >= 0 && !pairs.get(key)) return false;
+            for (int i=1;i<query.length();i++) {
+                if (complexCase && query.charAt(i)<128) continue;
+                int k=key(query,i);
+                if (k>=0 && !terms.get(k)) return false;
             }
             return true;
         }
+
+        long candidates(String name,boolean favorites) {
+            Long positions=name==null ? Long.valueOf((1L<<PagedChat.PAGE)-1) : speakers.get(name);
+            if (positions==null) return 0;
+            return favorites ? positions & stars : positions;
+        }
     }
 
-    Page get(int number) { return pages.get(number); }
-    void complete(int number, Page page) { pages.put(number, page); }
+    static final class Matches {
+        private long[] positions=new long[32];
+        private int[] widths;
+        final int width;
+        int size;
+        Matches(int width) { this.width=width; }
+        void add(int index,int offset,int length) {
+            if (size==positions.length) {
+                positions=Arrays.copyOf(positions,size*2);
+                if (widths!=null) widths=Arrays.copyOf(widths,size*2);
+            }
+            positions[size]=((long)index<<32) | (offset&0xffffffffL);
+            if (length!=width) {
+                if (widths==null) widths=new int[positions.length];
+                widths[size]=length;
+            }
+            size++;
+        }
+        int index(int i) { return (int)(positions[i]>>>32); }
+        int offset(int i) { return (int)positions[i]; }
+        int length(int i) { return widths==null || widths[i]==0 ? width : widths[i]; }
+    }
+
+    synchronized int revision() { return epoch; }
+
+    synchronized void changed(int from,boolean suffix) {
+        epoch++;
+        if (!suffix) pages.remove(from/PagedChat.PAGE);
+        else {
+            Iterator<Integer> it=pages.keySet().iterator();
+            while (it.hasNext()) if (it.next()>=from/PagedChat.PAGE) it.remove();
+        }
+    }
+
+    private synchronized Page get(int number) { return pages.get(number); }
+
+    private synchronized void complete(int number,Page page,int revision) {
+        if (epoch!=revision || pages.size()>=MAX_PAGES || page.speakers.size()>24) return;
+        for (String label:page.speakers.keySet()) if (label.length()>160) return;
+        pages.put(number,page);
+    }
+
+    ChatSearch.Row row(PagedChat rows,int i) {
+        return new ChatSearch.Row(rows.get(i),i+1,player,main,members!=null,members);
+    }
+
+    Matches find(PagedChat rows,String keyword,String name,boolean favorites,Set<String> names,int revision) {
+        Matches hits=new Matches(keyword.length());
+        Matcher matcher=keyword.isEmpty() ? null : Pattern.compile(keyword,
+                Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher("");
+        for (int end=rows.size();end>0;) {
+            if (Thread.currentThread().isInterrupted()) return hits;
+            int page=(end-1)/PagedChat.PAGE, first=page*PagedChat.PAGE;
+            Page saved=get(page);
+            if (saved!=null) {
+                names.addAll(saved.speakers.keySet());
+                long bits=saved.candidates(name,favorites);
+                if (bits!=0 && saved.possible(keyword)) {
+                    while (bits!=0) {
+                        int bit=63-Long.numberOfLeadingZeros(bits);
+                        int i=first+bit;
+                        if (matcher==null) hits.add(i,0,0);
+                        else match(hits,matcher,ChatApi.string(rows.get(i),"content"),i);
+                        bits^=1L<<bit;
+                    }
+                }
+            } else {
+                Page building=new Page();
+                for (int i=end-1;i>=first;i--) {
+                    if (Thread.currentThread().isInterrupted()) return hits;
+                    ChatSearch.Row row=row(rows,i);
+                    building.add(row.body,row.speaker,row.favorite,i-first);
+                    if (favorites && !row.favorite || name!=null && !name.equals(row.speaker)) continue;
+                    if (matcher==null) hits.add(i,0,0);
+                    else match(hits,matcher,row.body,i);
+                }
+                names.addAll(building.speakers.keySet());
+                if (end-first==PagedChat.PAGE) complete(page,building,revision);
+            }
+            end=first;
+        }
+        return hits;
+    }
+
+    private static void match(Matches hits,Matcher pattern,String text,int index) {
+        if (pattern.reset(text).find()) hits.add(index,pattern.start(),pattern.end()-pattern.start());
+    }
 }

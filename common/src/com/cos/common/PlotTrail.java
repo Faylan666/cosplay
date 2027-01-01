@@ -57,6 +57,7 @@ final class PlotTrail {
     final List<Quote> highlights=new ArrayList<>(), recent=new ArrayList<>();
     private final int end, visibleCount;
     private final StoryDay.Cursor clockState;
+    private final PlotTrail fallback;
 
     static String scope(List<String> audience,String direct,JSONArray timeline) {
         return new JSONArray().put(audience==null?null:new JSONArray(audience)).put(direct).put(timeline).toString();
@@ -84,9 +85,22 @@ final class PlotTrail {
         PagedChat log=rows instanceof PagedChat?(PagedChat)rows:null;
         PlotTrail prior=log==null?null:log.trails.get(key);
         if (prior!=null && prior.end==end) return prior;
-        PlotTrail next=new PlotTrail(rows,end,viewers,direct,timeline,prior);
+        PlotTrail next=new PlotTrail(rows,end,viewers,direct,timeline,prior==null?null:prior.before(end));
         if (log!=null && !log.broken()) log.trails.put(key,next);
         return next;
+    }
+
+    PlotTrail before(int at) {
+        return end<=at ? this : fallback!=null && fallback.end<=at ? fallback : null;
+    }
+
+    private PlotTrail(PlotTrail source,int end,int count,StoryDay.Cursor clock) {
+        this.end=end;
+        visibleCount=count;
+        highlights.addAll(source.highlights);
+        recent.addAll(source.recent);
+        clockState=clock.checkpoint();
+        fallback=null;
     }
 
     private PlotTrail(List<JSONObject> rows,int end,List<String> viewers,String direct,JSONArray timeline,
@@ -101,7 +115,12 @@ final class PlotTrail {
             recent.addAll(prior.recent);
             clock.resume(prior.clockState.checkpoint());
         } else clock.resume(new StoryDay.Cursor());
+        PlotTrail backup=prior==null?null:prior.fallback;
+        int checkpointAt=end-2*PagedChat.PAGE;
+        if (checkpointAt>0 && checkpointAt<start && (backup==null || backup.end<checkpointAt-PagedChat.PAGE))
+            backup=new PlotTrail(prior,start,count,clock.cursor());
         for (int i=start;i<end;i++) {
+            if (i==checkpointAt && i>0) backup=new PlotTrail(this,i,count,clock.cursor());
             JSONObject row=rows.get(i);
             String day=clock.row(i);
             if (viewers!=null && !SceneAccess.visible(row,viewers,direct)) continue;
@@ -120,6 +139,7 @@ final class PlotTrail {
         }
         if (highlights.size()>LIMIT) compact();
         visibleCount=count;
+        fallback=backup;
         clockState=clock.cursor().checkpoint();
     }
 

@@ -38,6 +38,15 @@ public final class GroupRelations {
         return state;
     }
 
+    public static void prepare(List<JSONObject> bases,List<JSONObject> interaction,List<String> names,
+                               List<String> ids,Collection<String> viewers,String direct) {
+        if (!(interaction instanceof SceneAccess.Scoped)) return;
+        List<JSONObject> scoped=new ArrayList<>(bases.size());
+        for (int i=0;i<bases.size();i++)
+            scoped.add(!direct.isEmpty() && direct.equals(ids.get(i)) ? bases.get(i) : sharedBase(bases.get(i),viewers));
+        RoleState.prepareGroup(scoped,(SceneAccess.Scoped)interaction,names,ids);
+    }
+
     static RoleState personal(JSONObject base, List<JSONObject> log, String name, String uid) {
         List<JSONObject> view = SceneAccess.relationshipView(log, Collections.singleton(uid), uid);
         return RoleState.evaluate(base, view, name, true, false, uid);

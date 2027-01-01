@@ -186,8 +186,16 @@ public final class ChatStore {
             if (messages instanceof PagedChat) ((PagedChat)messages).changed(index);
             return;
         }
+        boolean favoriteOnly=false;
+        if (messages instanceof PagedChat) {
+            // Decide using the committed row, not a UI hint. A caller may edit
+            // content, visibility and the favorite flag in one operation.
+            JSONObject old=rows(token,index,index+1).getJSONObject(0);
+            old.put("favorite",message.opt("favorite"));
+            favoriteOnly=old.toString().equals(message.toString());
+        }
         replace(token, index, index + 1, messages::get, false);
-        if (messages instanceof PagedChat) ((PagedChat)messages).changed(index);
+        if (messages instanceof PagedChat) ((PagedChat)messages).changed(index,favoriteOnly);
     }
 
     public void save(String id, List<JSONObject> messages, boolean tail) throws JSONException {
