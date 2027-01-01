@@ -729,4 +729,115 @@ public class PlotIntegrationTest {
         assertNull(field("retryRow"));
         assertEquals(1,rows.size());
     }
+
+    @Test public void planEditorAndPrivateReview() throws Exception {
+        launch(true,false);
+        say("准备下周的面试。","");
+        call("showPlots",(Object)null);
+        AlertDialog board=dialog();
+        get(board,"角色计划").performClick();
+        get(board,"＋ 新计划").performClick();
+        AlertDialog edit=dialog();
+        get(edit,"所属角色  ·  请选择  ▾").performClick();
+        choose(dialog(),0);
+        get(edit,"近期目标  ▾").performClick();
+        choose(dialog(),2);
+        get(edit,"优先级  ·  中  ▾").performClick();
+        choose(dialog(),0);
+        ((EditText)get(edit,"本次进展")).setText("准备渡船面试");
+        ((EditText)get(edit,"阻碍（可选）")).setText("缺推荐信");
+        edit.getButton(-1).performClick();
+        assertTrue(edit.isShowing());
+        assertEquals(0,book().size());
+        get(edit,"明天").performClick();
+        edit.getButton(-1).performClick();
+        assertTrue(Shadows.shadowOf(dialog()).getMessage().toString().contains("推荐信"));
+        assertEquals(0,book().size());
+        confirm();
+        Entry saved=book().all().iterator().next();
+        assertEquals("a-1",saved.actor);
+        assertEquals("高",saved.priority);
+        assertEquals("日程",saved.horizon);
+        assertEquals("缺推荐信",saved.blocker);
+        assertEquals(Collections.singleton("a-1"),saved.to);
+        get(board,"返回全部").performClick();
+        get(board,"推进时间").performClick();
+        choose(dialog(),3);
+        AlertDialog cut=dialog();
+        assertFalse(Shadows.shadowOf(cut).getMessage().toString().contains("推荐信"));
+        cut.getButton(-3).performClick();
+        choose(dialog(),0);
+        String summary=Shadows.shadowOf(dialog()).getMessage().toString();
+        assertTrue(summary,summary.contains("推荐信") && summary.contains("结果未知"));
+        confirm();
+        assertTrue(cut.isShowing());
+        cut.getButton(-1).performClick();
+        assertEquals("计划中",book().all().iterator().next().state);
+    }
+
+    @Test public void offstageIsPrivateAndDiscardable() throws Exception {
+        launch(true,true);
+        say("出发。","");
+        call("showPlots",(Object)null);
+        get(dialog(),"补写离场经历").performClick();
+        choose(dialog(),1);
+        AlertDialog form=dialog();
+        ((EditText)get(form,"开始时刻")).setText("23:45");
+        form.getButton(-3).performClick();
+        assertSame(form,dialog());
+        ((EditText)get(form,"开始时刻")).setText("09:00");
+        form.getButton(-3).performClick();
+        dialog().getButton(-2).performClick();
+        assertTrue(form.isShowing());
+        assertEquals(0,book().size());
+        form.getButton(-3).performClick();
+        ((EditText)get(dialog(),"经历草稿")).setText("在渡口等了一天。");
+        confirm();
+        Entry saved=book().all().iterator().next();
+        assertEquals("在渡口等了一天。",saved.text);
+        assertEquals(Collections.singleton("b-2"),saved.to);
+        assertFalse(saved.visible(Arrays.asList("a-1","b-2"),""));
+        assertEquals(1,rows.size());
+    }
+
+    @Test @Config(sdk=34) public void offstageSendsOnlyPreviewAfterConsent() throws Exception {
+        launch(false,false);
+        say("CHAT_MUST_STAY_LOCAL","");
+        com.sun.net.httpserver.HttpServer server=com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1",0),0);
+        List<String> sent=Collections.synchronizedList(new ArrayList<>());
+        server.createContext("/v1/chat/completions",exchange -> {
+            sent.add(new String(exchange.getRequestBody().readAllBytes(),"UTF-8"));
+            byte[] data="{\"choices\":[{\"message\":{\"content\":\"在车站等车。\"}}]}".getBytes("UTF-8");
+            exchange.sendResponseHeaders(200,data.length);
+            exchange.getResponseBody().write(data);
+            exchange.close();
+        });
+        server.start();
+        try {
+            prefs.edit().putString("base","http://127.0.0.1:"+server.getAddress().getPort()+"/v1")
+                    .putString("key","local-only").putString("model","test-model").commit();
+            call("showPlots",(Object)null);
+            get(dialog(),"补写离场经历").performClick();
+            AlertDialog form=dialog();
+            ((EditText)get(form,"开始时刻")).setText("12:30");
+            ((EditText)get(form,"补写提示（可选）")).setText("准备去车站");
+            confirm();
+            AlertDialog preview=dialog();
+            assertTrue(Shadows.shadowOf(preview).getMessage().toString().contains("预计请求 1 次"));
+            assertTrue(sent.isEmpty());
+            confirm();
+            for (int i=0;i<150 && find(dialog().getWindow().getDecorView(),"经历草稿")==null;i++)
+                Thread.sleep(20);
+            assertEquals(1,sent.size());
+            assertTrue(sent.get(0).contains("准备去车站"));
+            assertFalse(sent.get(0).contains("CHAT_MUST_STAY_LOCAL"));
+            assertEquals(0,book().size());
+            EditText draft=(EditText)get(dialog(),"经历草稿");
+            assertEquals("在车站等车。",draft.getText().toString());
+            draft.setText("在车站买票。");
+            confirm();
+            assertEquals("在车站买票。",book().all().iterator().next().text);
+        } finally { server.stop(0); }
+    }
 }

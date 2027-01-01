@@ -22,7 +22,8 @@ final class PlotEditor {
     private TextView audience, status, holder, speaker, trigger, resetNotice;
     private boolean inherited;
     private EditText title, text, place, date, hour;
-    private TextView ends;
+    private TextView ends, owner, goal, rank;
+    private EditText blocker;
 
     PlotEditor(PlotDialogs host,String track,String kind,String mode,int line) {
         this.host=host;
@@ -43,7 +44,7 @@ final class PlotEditor {
         if (host.group) {
             for (String member:host.names.keySet()) {
                 boolean here=host.present.contains(member);
-                if ((here || source!=null && record) && (source==null
+                if ((here || record && (source!=null || PLAN.equals(kind))) && (source==null
                         || SceneAccess.visible(source,Collections.singleton(member),member))) eligible.add(member);
                 if (here && !record) for (Entry event:host.journal.changes(track)) {
                     if (!host.snapshot.detached(event) && event.to.contains(member) && !member.equals(event.by))
@@ -53,11 +54,20 @@ final class PlotEditor {
             draft.scope="";
             if (!uid.isEmpty() && eligible.contains(uid)) draft.addressed(PERSON,Collections.singleton(uid));
             else if (record && previous!=null && eligible.containsAll(previous.to)
+                    && (!PLAN.equals(kind) || source!=null || previous.to.size()==1 && previous.to.contains(previous.actor)
+                        || host.present.containsAll(previous.to))
                     && (!ROOM.equals(previous.scope) || previous.to.equals(new HashSet<>(host.present))))
                 draft.addressed(previous.scope,previous.to);
             else if (source!=null && canShare()) draft.addressed(ROOM,host.present);
             else if (record && eligible.isEmpty()) draft.addressed(SELF,null);
         } else if (record && previous!=null && SELF.equals(previous.scope)) draft.addressed(SELF,null);
+        if (record && PLAN.equals(kind)) {
+            draft.actor=!host.group?"lead":previous!=null?previous.actor:eligible.size()==1?eligible.get(0):"";
+            if (host.group && previous==null) {
+                draft.addressed("",null);
+                if (!draft.actor.isEmpty()) draft.addressed(PERSON,Collections.singleton(draft.actor));
+            }
+        }
         if (record && previous!=null && withinPreviousAudience()) {
             inherited=true;
             draft.state=previous.state;
@@ -65,6 +75,11 @@ final class PlotEditor {
             draft.due=previous.due;
             draft.holder=previous.holder;
             draft.place=previous.place;
+            if (PLAN.equals(kind)) {
+                draft.horizon=previous.horizon;
+                draft.priority=previous.priority;
+                draft.blocker=previous.blocker;
+            }
         }
         if (source!=null) {
             draft.text=PlotHints.quote(source);
@@ -76,7 +91,7 @@ final class PlotEditor {
                     draft.holder="";
                 }
             }
-            if (record && PROMISE.equals(kind)) {
+            if (record && (PROMISE.equals(kind) || PLAN.equals(kind))) {
                 PlotTime then=PlotTime.now(host.clock(uid).atLine(line));
                 PlotTime suggested=PlotHints.due(ChatApi.string(source,"content"),then);
                 if (suggested!=PlotTime.NONE) draft.due=suggested;
@@ -103,6 +118,12 @@ final class PlotEditor {
             date.setText("");
             hour.setText("");
         }
+        if (blocker!=null) {
+            blocker.setText("");
+            draft.horizon=GOALS[0];
+            draft.priority="中";
+            showPlan();
+        }
         if (draft.holder.equals(previous.holder)) draft.holder="";
         if (draft.state.equals(previous.state)) draft.state=states(draft.kind)[0];
         showState();
@@ -121,6 +142,9 @@ final class PlotEditor {
             if (via==null) { ui.toast("无法确认原发言人知情，请核对角色和来源"); return; }
             draft.via=via.id;
         }
+        if (record && PLAN.equals(draft.kind) && host.group && previous==null && eligible.isEmpty()) {
+            ui.toast("没有可选择的角色"); return;
+        }
         if (!record && eligible.isEmpty()) { ui.toast("没有符合条件的在场接收人"); return; }
         LinearLayout box=ui.form();
         String heading=record?(previous==null?"新建":"更新")+draft.kind:draft.mode;
@@ -135,6 +159,7 @@ final class PlotEditor {
             speaker=ui.button(box,"",false,this::chooseSpeaker);
             showSpeaker();
         }
+        if (record && PLAN.equals(draft.kind)) plan(box);
         if (host.group) ui.note(box,"群聊只用在场者共同知情的公开记录。仅私聊的内容不会在群聊中使用。");
         audience=ui.button(box,"",false,this::chooseAudience);
         showScope();
@@ -157,7 +182,9 @@ final class PlotEditor {
                         ITEM.equals(draft.kind)?"例如 黄铜钥匙":"用于检索，也会随记录发送",draft.subject,60,false);
         }
         text=ui.field(box,record?"本次进展":"接收人听到的话",hint(),draft.text,320,true);
-        if (record && (PROMISE.equals(draft.kind) || SCENE.equals(draft.kind))) dates(box);
+        if (record && PLAN.equals(draft.kind))
+            blocker=ui.field(box,"阻碍（可选）","例如 还缺一份推荐信",draft.blocker,100,true);
+        if (record && (PROMISE.equals(draft.kind) || SCENE.equals(draft.kind) || PLAN.equals(draft.kind))) dates(box);
         if (SCENE.equals(draft.kind)) {
             ends=ui.button(box,"持续到  ·  手动停用或被替代  ▾",false,this::setEnd);
             trigger=ui.button(box,"条件  ·  仅按时间  ▾",false,this::chooseTrigger);
@@ -169,9 +196,43 @@ final class PlotEditor {
         editor.getButton(-1).setOnClickListener(v -> preview(editor));
     }
 
+    private void plan(LinearLayout box) {
+        if (host.group && previous==null) {
+            owner=ui.button(box,"",false,() -> {
+                String[] labels=new String[eligible.size()];
+                for (int i=0;i<labels.length;i++) labels[i]=host.label(eligible.get(i));
+                ui.pick("谁的计划？",labels,i -> {
+                    draft.actor=eligible.get(i);
+                    draft.addressed(PERSON,Collections.singleton(draft.actor));
+                    changedAudience();
+                    showPlan();
+                });
+            });
+        } else ui.note(box,"所属角色  ·  "+host.label(draft.actor));
+        LinearLayout row=ui.row(box);
+        goal=ui.button(row,"",false,() -> ui.pick("计划类别",GOALS,i -> {
+            draft.horizon=GOALS[i];
+            showPlan();
+        }));
+        rank=ui.button(row,"",false,() -> ui.pick("优先级",PRIORITIES,i -> {
+            draft.priority=PRIORITIES[i];
+            showPlan();
+        }));
+        ui.stretch(goal);
+        ui.stretch(rank);
+        showPlan();
+    }
+
+    private void showPlan() {
+        if (owner!=null) owner.setText("所属角色  ·  "+(draft.actor.isEmpty()?"请选择":host.label(draft.actor))+"  ▾");
+        goal.setText(draft.horizon+"  ▾");
+        rank.setText("优先级  ·  "+draft.priority+"  ▾");
+    }
+
     private String hint() {
         if (!record) return DOUBT.equals(draft.mode)?"例如 好像约在西塔，没听清时间":"只写准备告诉对方的话";
         switch (draft.kind) {
+            case PLAN: return "例如 周三去面试，想提前练习自我介绍";
             case PROMISE: return "例如 约好在灯塔下交换信件";
             case SCENE: return "例如 海雾散去，远处亮起了灯光";
             case ITEM: return "例如 从旧行李箱里找到，装在蓝布袋内";
@@ -207,8 +268,9 @@ final class PlotEditor {
     private void dates(LinearLayout box) {
         boolean scene=SCENE.equals(draft.kind);
         ui.note(box,scene?"按剧情时钟生效，未到时不发送。相同字段采用最近生效的变化，优先于手动世界状态。暂停后恢复原状态。"
+                :PLAN.equals(draft.kind)?"日程需填写日期，目标和愿望可留空。时间过去后结果仍未知，请手动更新。"
                 :"可留空。时间过去只会提醒，结果需要手动记录。");
-        date=ui.field(box,scene?"生效日期":"约定日期","2028-03-18 或 第3天",draft.due.day,32,false);
+        date=ui.field(box,scene?"生效日期":PLAN.equals(draft.kind)?"计划日期":"约定日期","2028-03-18 或 第3天",draft.due.day,32,false);
         if (clock!=PlotTime.NONE) {
             LinearLayout shortcuts=ui.row(box);
             String[] labels={"今天","明天","一周后"};
@@ -311,9 +373,15 @@ final class PlotEditor {
     private void chooseAudience() {
         List<String> labels=new ArrayList<>(), scopes=new ArrayList<>();
         if (!host.group) { labels.add("单聊角色可知"); scopes.add(SOLO); }
-        if (canShare()) { labels.add("在场公开 · "+host.audience(host.present)); scopes.add(ROOM); }
+        if (canShare() && (draft.actor.isEmpty() || host.present.contains(draft.actor))) { labels.add("在场公开 · "+host.audience(host.present)); scopes.add(ROOM); }
         List<String> choices=new ArrayList<>(eligible);
         choices.remove(draft.by);
+        if (record && PLAN.equals(draft.kind) && source==null) {
+            for (Iterator<String> it=choices.iterator();it.hasNext();) {
+                String id=it.next();
+                if (!host.present.contains(id) && !draft.actor.equals(id)) it.remove();
+            }
+        }
         if (!choices.isEmpty()) { labels.add("指定成员 · 仅用于他们的私聊"); scopes.add(PERSON); }
         if (record) { labels.add("仅自己可见 · 不发给模型"); scopes.add(SELF); }
         if (labels.isEmpty()) { ui.toast("当前没有可接收消息的成员"); return; }
@@ -354,7 +422,8 @@ final class PlotEditor {
         if ("存放".equals(draft.state)) draft.place=place.getText().toString().trim();
         else draft.place="";
         if (!"持有".equals(draft.state)) draft.holder="";
-        if (MemoryRules.sensitive(draft.text+" "+draft.subject+" "+draft.place) && !SELF.equals(draft.scope)) {
+        if (blocker!=null) draft.blocker=blocker.getText().toString().trim();
+        if (MemoryRules.sensitive(draft.text+" "+draft.subject+" "+draft.place+" "+draft.blocker) && !SELF.equals(draft.scope)) {
             ui.toast("内容疑似含有敏感信息，请移除或改为仅自己可见");
             return;
         }

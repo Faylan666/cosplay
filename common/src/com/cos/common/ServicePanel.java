@@ -24,7 +24,7 @@ public final class ServicePanel {
     private ChatApi.Request active;
     private AlertDialog picker;
 
-    private static ModelProtocol protocol(SharedPreferences prefs) {
+    static ModelProtocol protocol(SharedPreferences prefs) {
         try { return ModelProtocol.valueOf(prefs.getString(PROTOCOL,"OPENAI")); }
         catch (IllegalArgumentException invalid) { return ModelProtocol.OPENAI; }
     }

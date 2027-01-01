@@ -104,7 +104,7 @@ final class PlotRecap {
             if (latest!=null && CLARIFY.equals(latest.mode)) continue;
             if (e.closed()) closed.add(e);
             else if (PROMISE.equals(e.kind)) promises.add(e);
-            else if (ARC.equals(e.kind)) arcs.add(e);
+            else if (ARC.equals(e.kind) || PLAN.equals(e.kind)) arcs.add(e);
             else if (ITEM.equals(e.kind)) items.add(e);
             else news.add(e);
         }
@@ -114,7 +114,7 @@ final class PlotRecap {
             return left?a.due.compareTo(b.due):0;
         });
         section(box,"待核对的约定",promises,4);
-        section(box,"剧情进展",arcs,4);
+        section(box,"剧情进展与计划",arcs,4);
         section(box,"物品去向",items,4);
         section(box,"线索与消息",news,4);
         section(box,"最近的结果",closed,3);

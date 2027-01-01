@@ -177,6 +177,17 @@ final class PlotBoard {
             ui.stretch(ui.button(toolbar,"预览召回",true,this::preview));
         }
         body.removeAllViews();
+        if (search.isEmpty() && (filter.isEmpty() || PLAN.equals(filter))) {
+            LinearLayout plans=ui.row(body);
+            ui.stretch(ui.button(plans,filter.isEmpty()?"角色计划":"返回全部",false,() -> {
+                filter=filter.isEmpty()?PLAN:"";
+                refresh();
+            }));
+            if (player) ui.stretch(ui.button(plans,filter.isEmpty()?"补写离场经历":"＋ 新计划",false,() -> {
+                if (filter.isEmpty()) new Offstage(host).open();
+                else host.edit("",PLAN,RECORD,-1);
+            }));
+        }
         if (player && filter.isEmpty() && search.isEmpty()) {
             List<Entry> conflicts=PlotReview.conflicts(host);
             if (!conflicts.isEmpty()) ui.button(body,"核对同名记录 · "+conflicts.size(),false,() -> {
@@ -203,11 +214,15 @@ final class PlotBoard {
             if (current!=null && (filter.isEmpty() || filter.equals(current.record()?current.kind:CLUE)) && contains(e.track))
                 matches.add(e.track);
         }
-        Collections.sort(matches,(a,b) -> Integer.compare(priority(a),priority(b)));
+        Collections.sort(matches,(a,b) -> {
+            int order=Integer.compare(priority(a),priority(b));
+            if (order!=0 || !PLAN.equals(filter)) return order;
+            return PlanSchedule.compare(display(a),display(b),now);
+        });
         if (filter.isEmpty() && search.isEmpty()) overview();
         if (matches.isEmpty()) {
             LinearLayout box=ui.card(body,false);
-            if (player && host.journal.size()==0) {
+            if (player && filter.isEmpty() && host.journal.size()==0) {
                 ui.text(box,"从一句话开始",18,theme.ink,true);
                 ui.note(box,"长按聊天气泡记下原话，或直接新建。每次变化都能回看，角色只会拿到自己知道的部分。");
                 ui.button(box,"写下第一条约定",false,() -> host.edit("",PROMISE,RECORD,-1));
@@ -223,7 +238,7 @@ final class PlotBoard {
         Entry e=display(track);
         if (host.journal.paused(track) || host.snapshot.detached(e)) return 4;
         if (e.closed() || e.until.reached(now)) return 3;
-        if ("待兑现".equals(e.state) && e.due.reached(now)) return 0;
+        if (e.pending() && e.due.reached(now)) return 0;
         if (SCENE.equals(e.kind) && !e.due.reached(now)) return 2;
         return 1;
     }
