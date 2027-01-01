@@ -127,7 +127,7 @@ final class SearchIndex {
         Matcher matcher=keyword.isEmpty() ? null : Pattern.compile(keyword,
                 Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher("");
         for (int end=rows.size();end>0;) {
-            if (Thread.currentThread().isInterrupted()) return hits;
+            if (Thread.currentThread().isInterrupted() || revision()!=revision) return hits;
             int page=(end-1)/PagedChat.PAGE, first=page*PagedChat.PAGE;
             Page saved=get(page);
             if (saved!=null) {

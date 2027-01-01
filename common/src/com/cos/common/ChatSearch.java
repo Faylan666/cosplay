@@ -241,6 +241,10 @@ public final class ChatSearch {
 
     private void refresh(boolean choose) {
         if (worker.isShutdown()) return;
+        if (paged!=null && !paged.owns(index)) {
+            dialog.dismiss();
+            return;
+        }
         int version=++revision;
         if (task!=null) task.cancel(true);
         String keyword=query.getText().toString().trim();
@@ -270,13 +274,19 @@ public final class ChatSearch {
                 SearchIndex.Matches hits=snapshot==null ? null : index.find(snapshot,keyword,name,starred,names,epoch);
                 if (!Thread.currentThread().isInterrupted()) query.post(() -> {
                     if (revision!=version) return;
-                    if (paged!=null && chatVersion!=paged.revision()) {
+                    if (paged!=null && (chatVersion!=paged.revision() || !paged.owns(index))) {
                         refresh(choose);
                         return;
                     }
                     if (snapshot!=null) {
                         options=names.toArray(new String[0]);
-                        selection=name==null ? 0 : Math.max(0,Arrays.asList(options).indexOf(name));
+                        selection=name==null ? 0 : Arrays.asList(options).indexOf(name);
+                        if (selection<0) {
+                            selection=0;
+                            speaker.setText(options[0]);
+                            refresh(choose);
+                            return;
+                        }
                     }
                     display(snapshot==null ? local : lazy(hits,chatVersion),keyword.length());
                     if (choose) chooseSpeaker();
@@ -297,7 +307,7 @@ public final class ChatSearch {
         return new AbstractList<Hit>() {
             @Override public int size() { return count; }
             @Override public Hit get(int position) {
-                if (chatVersion!=paged.revision() || position<0 || position>=count) return null;
+                if (!paged.owns(index) || chatVersion!=paged.revision() || position<0 || position>=count) return null;
                 int number=matches==null ? count-1-position : matches.index(position);
                 Row row=index.row(paged,number);
                 if (paged.broken()) return null;

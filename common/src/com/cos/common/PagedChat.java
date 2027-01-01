@@ -20,6 +20,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
             search=new SearchIndex(player,main,members==null?null:new HashMap<>(members));
         return search;
     }
+    boolean owns(SearchIndex index) { return index!=null && search==index; }
     private HistoryPages pages=new HistoryPages();
     private int pagesEpoch;
 
