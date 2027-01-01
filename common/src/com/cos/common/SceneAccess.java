@@ -108,6 +108,7 @@ public final class SceneAccess {
         for (JSONObject line : log) {
             if (visible(line, viewers, direct)) result.add(line);
             else if ("user".equals(line.optString("who", line.optString("role")))) result.add(placeholder);
+            else result.add(new JSONObject()); // Keep anchored growth evidence at its original index.
         }
         return result;
     }

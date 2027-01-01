@@ -12,7 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.util.*;
 
 public final class ChatApi {
     private ChatApi() {}
@@ -40,13 +40,18 @@ public final class ChatApi {
 
     /** Uses a fixed prompt and returns only a diagnostic label, never the response body. */
     public static String testConnection(String base, String key, String model) {
+        return testConnection(new Request(base,key),model);
+    }
+
+    public static String testConnection(Request request, String model) {
+        String base=request.base, key=request.key;
         if (!isValidBase(base)) return ADDRESS_ERROR;
         if (key.isEmpty()) return "请先填写 API Key";
         try {
             JSONObject message = new JSONObject().put("role", "user").put("content", "Reply with OK.");
             JSONObject body = new JSONObject().put("model", model).put("stream", false)
                     .put("max_tokens", 16).put("messages", new JSONArray().put(message));
-            String reply = new Request(base, key).execute(body, null, 10_000, 15_000);
+            String reply = request.execute(body, null, 10_000, 15_000);
             return reply.isEmpty() ? "服务已响应，但没有返回可用回复" : "连接成功，模型已返回回复";
         } catch (HttpError e) {
             return e.getMessage();
@@ -59,7 +64,7 @@ public final class ChatApi {
         }
     }
 
-    private static final class HttpError extends IOException {
+    static final class HttpError extends IOException {
         HttpError(int status) {
             super(description(status) + "（HTTP " + status + "）");
         }
@@ -90,6 +95,10 @@ public final class ChatApi {
     }
 
     static URL endpoint(String base) throws Exception {
+        return endpoint(base, ModelProtocol.OPENAI, false);
+    }
+
+    static URL endpoint(String base, ModelProtocol protocol, boolean models) throws Exception {
         URI uri;
         try {
             uri = new URI(base == null ? "" : base.trim()).parseServerAuthority();
@@ -111,8 +120,7 @@ public final class ChatApi {
             authority = "localhost".equalsIgnoreCase(host) ? "127.0.0.1" : host;
             if (uri.getPort() > 0) authority += ":" + uri.getPort();
         }
-        String path = uri.getRawPath().replaceAll("/+$", "");
-        if (!path.endsWith("/chat/completions")) path += "/chat/completions";
+        String path = protocol.path(uri.getRawPath(),models,host);
         String query = uri.getRawQuery();
         return new URI(uri.getScheme() + "://" + authority + path
                 + (query == null ? "" : "?" + query)).toURL();
@@ -124,12 +132,91 @@ public final class ChatApi {
 
         private final String base;
         private final String key;
+        private final ModelProtocol protocol;
+        private final String headers;
         private HttpURLConnection connection;
         private boolean cancelled;
 
         public Request(String base, String key) {
-            this.base = base;
-            this.key = key;
+            this(base,key,ModelProtocol.OPENAI,"");
+        }
+
+        public Request(String base, String key, ModelProtocol protocol, String headers) {
+            this.base=base;
+            this.key=key;
+            this.protocol=protocol;
+            this.headers=headers;
+        }
+
+        JSONObject wire(JSONObject body) throws JSONException { return protocol.body(body); }
+
+        String identity(String endpoint) {
+            if (headers.isEmpty() && protocol==ModelProtocol.OPENAI) return endpoint;
+            return endpoint+"\n"+protocol.name()+"\n"+headers;
+        }
+
+        private HttpURLConnection open(boolean models,String cursor) throws Exception {
+            URL url=endpoint(base,protocol,models);
+            if (!cursor.isEmpty()) {
+                String separator=url.getQuery()==null?"?":"&";
+                url=new URL(url.toExternalForm()+separator+"after_id="+java.net.URLEncoder.encode(cursor,"UTF-8"));
+            }
+            HttpURLConnection conn=(HttpURLConnection) ("http".equalsIgnoreCase(url.getProtocol())
+                    ? url.openConnection(java.net.Proxy.NO_PROXY) : url.openConnection());
+            conn.setInstanceFollowRedirects(false);
+            protocol.authenticate(conn,key);
+            for (Map.Entry<String,String> entry:extraHeaders(headers).entrySet())
+                conn.setRequestProperty(entry.getKey(),entry.getValue());
+            synchronized (this) {
+                if (cancelled) throw new IOException("请求已中断");
+                connection=conn;
+            }
+            return conn;
+        }
+
+        private void close(HttpURLConnection conn) {
+            synchronized (this) { if (connection==conn) connection=null; }
+            conn.disconnect();
+        }
+
+        public List<String> models() throws Exception {
+            SortedSet<String> ids=new TreeSet<>();
+            String cursor="";
+            for (int page=0;page<10;page++) {
+                HttpURLConnection conn=open(true,cursor);
+                try {
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("Accept","application/json");
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(15000);
+                    int status=conn.getResponseCode();
+                    if (status<200 || status>=300) throw new HttpError(status);
+                    StringBuilder json=new StringBuilder();
+                    try (InputStreamReader in=new InputStreamReader(conn.getInputStream(),StandardCharsets.UTF_8)) {
+                        char[] buf=new char[4096];
+                        for (int n;(n=in.read(buf))!=-1;) {
+                            if (json.length()+n>4194304) throw new IOException("模型列表过大，请手动输入模型");
+                            json.append(buf,0,n);
+                        }
+                    }
+                    JSONObject list=new JSONObject(json.toString());
+                    JSONArray data=list.optJSONArray("data");
+                    if (data==null) throw new IOException("模型列表格式不兼容，请手动输入模型");
+                    for (int i=0;i<data.length();i++) {
+                        JSONObject row=data.optJSONObject(i);
+                        String id=row==null?"":string(row,"id").trim();
+                        if (!id.isEmpty() && id.length()<=256 && !id.matches(".*[\\p{Cntrl}\\p{Cf}].*")
+                                && id.indexOf('\n')<0 && id.indexOf('\r')<0 && !id.equals(key)) ids.add(id);
+                    }
+                    String next=string(list,"last_id");
+                    if (protocol!=ModelProtocol.ANTHROPIC || !list.optBoolean("has_more")
+                            || next.isEmpty() || next.equals(cursor) || next.length()>256) break;
+                    cursor=next;
+                } catch (JSONException invalid) {
+                    throw new IOException("模型列表格式不兼容，请手动输入模型");
+                } finally { close(conn); }
+            }
+            return new ArrayList<>(ids);
         }
 
         public void cancel() {
@@ -153,25 +240,17 @@ public final class ChatApi {
         private String execute(JSONObject body, Progress progress, int connectTimeout, int readTimeout) throws Exception {
             streamed.setLength(0);
             boolean streaming = progress != null;
-            URL url = endpoint(base);
-            HttpURLConnection conn = (HttpURLConnection) ("http".equalsIgnoreCase(url.getProtocol())
-                    ? url.openConnection(java.net.Proxy.NO_PROXY) : url.openConnection());
+            HttpURLConnection conn=open(false,"");
             try {
-                synchronized (this) {
-                    if (cancelled) throw new IOException("请求已中断");
-                    connection = conn;
-                }
-                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(connectTimeout);
                 conn.setReadTimeout(readTimeout);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                if (!key.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + key);
                 conn.setRequestProperty("Accept", streaming ? "text/event-stream, application/json"
                         : "application/json");
 
-                byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+                byte[] payload = wire(body).toString().getBytes(StandardCharsets.UTF_8);
                 try (OutputStream out = conn.getOutputStream()) {
                     out.write(payload);
                 }
@@ -186,21 +265,34 @@ public final class ChatApi {
                         if (line == null) throw new IOException("API 返回了空响应");
                         if (line.startsWith("\uFEFF")) line = line.substring(1);
                     } while (line.trim().isEmpty());
-                    if (streaming && !line.trim().startsWith("{")) return readEvents(in, line, progress, streamed);
+                    if (streaming && !line.trim().startsWith("{")) return readEvents(in, line, progress, streamed,protocol);
                     StringBuilder json = new StringBuilder(line);
                     while ((line = in.readLine()) != null) json.append('\n').append(line);
-                    return readMessage(json.toString());
+                    return protocol==ModelProtocol.OPENAI ? readMessage(json.toString()) : protocol.text(new JSONObject(json.toString()));
                 } catch (JSONException invalid) {
                     throw new IOException("API 返回格式无效");
                 }
             } finally {
-                synchronized (this) {
-                    if (connection == conn) connection = null;
-                }
-                conn.disconnect();
+                close(conn);
             }
         }
 
+    }
+
+    public static Map<String,String> extraHeaders(String raw) throws IOException {
+        Map<String,String> fields=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String line:raw.split("\n")) {
+            if (line.trim().isEmpty()) continue;
+            int split=line.indexOf(':');
+            String name=split<0?"":line.substring(0,split).trim();
+            String value=line.substring(split+1).trim();
+            if (!name.matches("(?i)x-[a-z0-9_-]{1,60}|openai-project|openai-organization|anthropic-beta")
+                    || name.equalsIgnoreCase("x-api-key") || fields.containsKey(name) || fields.size()>=10
+                    || !value.matches("[ -~]{1,1024}") || line.indexOf('\r')>=0)
+                throw new IOException("请检查附加请求头的名称和值，不能重复或覆盖鉴权");
+            fields.put(name,value);
+        }
+        return fields;
     }
 
     private static void checkFinish(String reason) throws IOException {
@@ -223,15 +315,17 @@ public final class ChatApi {
         return message == null ? "" : string(message, "content").trim();
     }
 
-    private static String readEvents(BufferedReader in, String line, Progress progress, StringBuilder answer) throws Exception {
+    private static String readEvents(BufferedReader in, String line, Progress progress, StringBuilder answer, ModelProtocol protocol) throws Exception {
+        String type="";
         StringBuilder event = new StringBuilder();
         long lastUpdate = 0;
         do {
+            if (line.startsWith("event:")) type=line.substring(6).trim();
             if (line.startsWith("data:")) {
                 if (event.length() > 0) event.append('\n');
                 event.append(line.substring(5).trim());
                 String data = event.toString();
-                if ("[DONE]".equals(data)) return answer.toString().trim();
+                if (protocol==ModelProtocol.OPENAI && "[DONE]".equals(data)) return answer.toString().trim();
                 if (!data.isEmpty()) {
                     JSONObject chunk;
                     try {
@@ -240,6 +334,21 @@ public final class ChatApi {
                         continue;
                     }
                     event.setLength(0);
+                    if (protocol!=ModelProtocol.OPENAI) {
+                        int before=answer.length();
+                        boolean finished=protocol.event(chunk,type,answer);
+                        type="";
+                        if (finished) {
+                            if (answer.toString().trim().isEmpty()) throw new IOException("模型未返回正文");
+                            return answer.toString().trim();
+                        }
+                        long now=System.nanoTime();
+                        if (answer.length()>before && (lastUpdate==0 || now-lastUpdate>=50_000_000L)) {
+                            progress.update(answer.toString());
+                            lastUpdate=now;
+                        }
+                        continue;
+                    }
                     JSONObject first = choice(chunk);
                     if (first == null) continue;
                     String reason = string(first, "finish_reason");

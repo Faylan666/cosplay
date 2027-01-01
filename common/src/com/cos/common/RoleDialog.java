@@ -34,18 +34,18 @@ public final class RoleDialog {
         return -1;
     }
 
-    public static void show(ChatControls.Dialogs dialogs, String name, JSONObject base, RoleState state, Save save) {
-        show(dialogs, name, base, state, null, null, save);
+    public static void show(ChatControls.Dialogs dialogs, String name, JSONObject base, RoleState state, List<JSONObject> log, Save save) {
+        show(dialogs, name, base, state, null, null, new PersonaGrowth(base,log,log.size(),name,""), save);
     }
 
     public static void showGroup(ChatControls.Dialogs dialogs, String name, String uid, JSONObject base,
                                  List<JSONObject> log, Collection<String> all, Save save) {
         show(dialogs, name, base, GroupRelations.personal(base, log, name, uid),
-                GroupRelations.shared(base, log, name, uid, all), all, save);
+                GroupRelations.shared(base, log, name, uid, all), all, new PersonaGrowth(base,log,log.size(),name,uid), save);
     }
 
     private static void show(ChatControls.Dialogs dialogs, String name, JSONObject base, RoleState state,
-                             RoleState common, Collection<String> all, Save save) {
+                             RoleState common, Collection<String> all, PersonaGrowth growth, Save save) {
         JSONObject before = state.snapshot();
         AlertDialog.Builder builder = dialogs.create();
         Context ctx = builder.getContext();
@@ -73,6 +73,7 @@ public final class RoleDialog {
         lock.setText("锁定当前状态，不随对话变化");
         lock.setChecked(state.locked);
         box.addView(lock);
+        GrowthPanel.add(box,dialogs,growth,enable,lock);
         CheckBox hide = new CheckBox(ctx);
         hide.setText("隐藏关系数值");
         hide.setChecked(state.hideScores);
@@ -125,7 +126,7 @@ public final class RoleDialog {
         AlertDialog dialog = builder.setTitle(name + " · 关系与表达").setView(scroll)
                 .setPositiveButton("保存", null).setNegativeButton("取消", null)
                 .setNeutralButton("重置", (d, w) -> dialogs.create().setTitle("重置关系和表达偏好？")
-                        .setMessage("从下一轮重新积累。聊天和日记保留。")
+                        .setMessage("清除已确认的成长，从下一轮重新积累。原人设、聊天和日记保留。")
                         .setNegativeButton("取消", null).setPositiveButton("重置", (x, y) -> {
                             RoleState reset = RoleState.readDefault();
                             reset.turns = state.turns;
@@ -155,6 +156,7 @@ public final class RoleDialog {
             boolean adjusted = RoleState.adjusted(state.snapshot(), before);
             JSONObject changed = state.changes(base, before);
             if (common != null && adjusted) GroupRelations.correct(changed, before, common, all);
+            growth.save(changed);
             save.update(changed);
             dialog.dismiss();
         });

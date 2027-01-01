@@ -19,7 +19,7 @@ public final class ChatFlow {
     private JSONObject sent;
 
     public void bind(SharedPreferences prefs,String id,java.util.List<JSONObject> rows,String endpoint,String actor) {
-        if (visible) draft=new TurnDraft(prefs,id,rows,endpoint,actor,original);
+        if (visible) draft=new TurnDraft(prefs,id,rows,request.identity(endpoint),actor,original);
     }
 
     public void checkpoint(boolean force) {
@@ -73,7 +73,7 @@ public final class ChatFlow {
         if (!current.valid()) return;
         if (!preview) { send(); return; }
         dialogs.create().setTitle("发送前预览")
-                .setMessage("取消会保留本轮输入，可稍后重试。\n\n"+payload().toString(2))
+                .setMessage("取消会保留本轮输入，可稍后重试。\n\n"+request.wire(payload()).toString(2))
                 .setPositiveButton("发送",(d,i)->send())
                 .setNegativeButton("取消",(d,i)->stop())
                 .setOnCancelListener(d->stop()).show();

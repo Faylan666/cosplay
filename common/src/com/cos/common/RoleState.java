@@ -50,6 +50,9 @@ public final class RoleState {
     public int trust, closeness, safety, rapport, speed;
     public int affection, familiarity, tension;
     public boolean autoSpeed;
+    private JSONArray growth;
+    private int growthLimit;
+    private String confirmed="";
     private boolean apologized;
     private int lastHabit=-10, lastRepair=-10;
     private String pending="";
@@ -86,6 +89,8 @@ public final class RoleState {
     }
 
     private RoleState(JSONObject base) {
+        growth=base.optJSONArray("growth");
+        growthLimit=Math.max(0,Math.min(2,base.optInt("growthLimit",1)));
         trust = bounded(base.optInt("trust", 50));
         closeness = bounded(base.optInt("closeness", 50));
         safety = bounded(base.optInt("safety", 50));
@@ -124,6 +129,8 @@ public final class RoleState {
     void startOver() {
         turns = 0;
         events.clear();
+        growth=null;
+        confirmed="";
     }
 
     public String history() {
@@ -140,6 +147,8 @@ public final class RoleState {
     public JSONObject snapshot() {
         JSONObject o = new JSONObject();
         try {
+            if (growth!=null) o.put("growth",growth);
+            if (growthLimit!=1) o.put("growthLimit",growthLimit);
             return o.put("trust", bounded(trust)).put("closeness", bounded(closeness))
                     .put("safety", bounded(safety)).put("rapport", bounded(rapport))
                     .put("affection",affection).put("familiarity",familiarity).put("tension",tension)
@@ -190,6 +199,30 @@ public final class RoleState {
             if (!UNCERTAIN.matcher(part).find()) clear.append(part).append('\n');
         }
         return clear.toString();
+    }
+
+    private static final Pattern RETURNED=Pattern.compile("还齐了|(?:东西|笔|书|钥匙|物品|它)?我收下了|是还了|已经归还|都还清了");
+    private static final Pattern DENY_RETURN=Pattern.compile("没(?:有)?还|并未|不算|才怪|还差|没收|不收|不代表|还没(?:有)?(?:还|收到|拿到|齐)|不能算|不承认|没有收|没拿到");
+
+    // Only completed interactions count. Repeating an apology is never evidence of renewed trust.
+    static int growthCue(String user,String reply) {
+        if (reply.trim().isEmpty() || !possibleCue(user,"骗谎约叛厌信别必准选管尊勉拒等起工负责守兑按到还爽违")) return 0;
+        String said=speech(user), response=speech(reply);
+        if (said.isEmpty() || response.isEmpty()) return 0;
+        if (HURT.matcher(said).find()) return -1;
+        if (PRESSURE.matcher(said).find()) return -2;
+        if (REPAIR.matcher(said).find() && !DENY_REPAIR.matcher(response).find()
+                && !REFUSE.matcher(response).find()) {
+            boolean handoff=said.contains("还给你了");
+            if (handoff && DENY_RETURN.matcher(response).find()) return 0;
+            if (ACK.matcher(response).find() || (handoff && RETURNED.matcher(response).find())) return 1;
+        }
+        if (SPACE.matcher(said).find()) return 2;
+        if (PLAN.matcher(said).find()) {
+            if (DISAGREE.matcher(response).find()) return -3;
+            if (AGREE.matcher(response).find()) return 3;
+        }
+        return 0;
     }
 
     static String exchangeKind(String first, String second) {
@@ -444,6 +477,7 @@ public final class RoleState {
         }
         int end = alternate ? ReplyChoices.player(log) + 1 : log.size();
         replay(state, after, log, from, end, name, group, uid);
+        state.includeGrowth(base,log,end,name,uid);
         if (end>0 && state.enabled && !state.locked && isUser(log.get(end-1)))
             state.pending=ChatApi.string(log.get(end-1),"content");
         return state;
@@ -526,6 +560,12 @@ public final class RoleState {
         return mood;
     }
 
+    void includeGrowth(JSONObject base,List<JSONObject> log,int end,String name,String uid) {
+        JSONArray steps=base.optJSONArray("growth");
+        if (enabled && steps!=null && steps.length()>0)
+            confirmed=new PersonaGrowth(base,log,end,name,uid).summary();
+    }
+
     public String prompt(String name) {
         StringBuilder out = new StringBuilder();
         if (enabled && (affection!=50 || familiarity!=50 || tension>0 || trust != 50 || closeness != 50 || safety != 50 || rapport != 50 || !mood.isEmpty() || !conflict.isEmpty() || !impression.isEmpty())) {
@@ -544,6 +584,10 @@ public final class RoleState {
                 out.append("情绪平复和道歉不能代替履约。看实际行动再恢复信任，涉及秘密、托付时可以保留或拒绝。当玩家转向饮食、天气等日常话题时，直接聊新话题，不追问旧事。");
             if (familiarity!=50) out.append("熟悉程度只影响相处方式，习惯以本人说过的话为准，不补写共同经历。");
             out.append('\n');
+        }
+        if (enabled && !confirmed.isEmpty()) {
+            out.append("【").append(name).append("与玩家相处的变化】").append(confirmed)
+                    .append("只在相关场合自然体现，不能违背原设定、替代信任修复或推广到其他人。\n");
         }
         if (length != 0) out.append(name).append("的回复长度：").append(LENGTHS[length]).append("。\n");
         if (!avoid.isEmpty()) out.append(name).append("尽量避开以下措辞或动作（只作表达偏好）：")
