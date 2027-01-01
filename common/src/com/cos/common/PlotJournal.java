@@ -11,8 +11,10 @@ import static com.cos.common.StoryBook.put;
  */
 final class PlotJournal {
     static final int LIMIT = 1024, MAX_LENGTH = 1024 * 1024;
-    static final String CLUE="线索", ARC="剧情线", PROMISE="约定", ITEM="物品", SCENE="场景变化";
-    static final String[] KINDS = {CLUE, ARC, PROMISE, ITEM, SCENE};
+    static final String CLUE="线索", ARC="剧情线", PROMISE="约定", ITEM="物品", SCENE="场景变化", PLAN="计划";
+    static final String[] GOALS={"近期目标","长期愿望","日程"};
+    static final String[] PRIORITIES={"高","中","低"};
+    static final String[] KINDS = {CLUE, ARC, PROMISE, ITEM, SCENE, PLAN};
     static final String RECORD="亲历", RELAY="转述", DOUBT="存疑", CLARIFY="澄清";
     static final String ROOM="room", PERSON="person", SOLO="solo", SELF="self";
     static final String[] SCENE_FIELDS = {"环境与天气", "当前事件", "所在地点"};
@@ -23,6 +25,7 @@ final class PlotJournal {
             case ARC: return new String[]{"进行中", "暂搁", "已完结", "已放弃"};
             case PROMISE: return new String[]{"待兑现", "已兑现", "已失约", "已取消"};
             case ITEM: return new String[]{"持有", "存放", "遗失", "已消耗"};
+            case PLAN: return new String[]{"计划中","进行中","受阻","已完成","已取消"};
             case SCENE: return SCENE_FIELDS;
             default: throw new IllegalArgumentException("未知的剧情类型");
         }
@@ -31,6 +34,7 @@ final class PlotJournal {
     static final class Draft {
         String kind=CLUE, mode=RECORD, scope=SOLO;
         String subject="", text="", state="", holder="", place="", by="", via="";
+        String actor="", horizon=GOALS[0], priority="中", blocker="";
         String day="", time="", gate="", outcome="";
         PlotTime due=PlotTime.NONE, until=PlotTime.NONE;
         final Set<String> to=new LinkedHashSet<>();
@@ -68,6 +72,12 @@ final class PlotJournal {
             }
             if (RECORD.equals(mode)) {
                 put(e,"subject",subject.trim());
+                if (PLAN.equals(kind)) {
+                    put(e,"actor",actor);
+                    put(e,"horizon",horizon);
+                    put(e,"priority",priority);
+                    put(e,"blocker",blocker.trim());
+                }
                 put(e,"state",state.isEmpty()?states(kind)[0]:state);
                 if (!holder.isEmpty()) put(e,"holder",holder);
                 if (!place.trim().isEmpty()) put(e,"place",place.trim());
@@ -94,6 +104,7 @@ final class PlotJournal {
     static final class Entry {
         private final JSONObject data;
         final String id, track, kind, mode, scope, text, subject, state, holder, place, by, via, day, time, gate, outcome;
+        final String actor, horizon, priority, blocker;
         final Set<String> to;
         final int at, line;
         final PlotTime due, until;
@@ -139,11 +150,23 @@ final class PlotJournal {
             require(until==PlotTime.NONE || SCENE.equals(kind) && due.comparable(until)
                     && due.compareTo(until)<0 && !(due.day.equals(until.day) && due.time.isEmpty() && until.time.equals("00:00")),
                     "结束时间需要晚于开始时间，日期格式请保持一致");
+            actor=field("actor",128);
+            horizon=field("horizon",16);
+            priority=field("priority",8);
+            blocker=field("blocker",100);
+            if (record() && PLAN.equals(kind)) {
+                require(group ? !actor.isEmpty() && (SELF.equals(scope) || to.contains(actor)) : actor.equals("lead"),
+                        "请选择计划所属角色，并将本人加入知情范围");
+                require(Arrays.asList(GOALS).contains(horizon) && Arrays.asList(PRIORITIES).contains(priority),
+                        "请选择计划类别和优先级");
+                require(!"日程".equals(horizon) || due!=PlotTime.NONE,"日程需要指定日期");
+            } else require(actor.isEmpty() && horizon.isEmpty() && priority.isEmpty() && blocker.isEmpty(),
+                    "只有亲历的计划可包含角色、类别、优先级和阻碍");
             if (record()) {
                 require(Arrays.asList(states(kind)).contains(state),"请选择剧情进展");
                 require(by.isEmpty() && via.isEmpty(),"亲历记录不能包含转述人");
                 require(!SCENE.equals(kind) || due!=PlotTime.NONE,"场景变化需要指定日期");
-                require(SCENE.equals(kind) || PROMISE.equals(kind) || due==PlotTime.NONE,"此类型不支持排期");
+                require(SCENE.equals(kind) || PROMISE.equals(kind) || PLAN.equals(kind) || due==PlotTime.NONE,"此类型不支持排期");
                 if (ITEM.equals(kind)) {
                     require(!subject.isEmpty(),"请填写物品名称");
                     if ("存放".equals(state)) require(!place.isEmpty(),"请填写存放地点");
@@ -176,8 +199,11 @@ final class PlotJournal {
         String digest() { return DiarySource.hash(data.toString()); }
         boolean record() { return RECORD.equals(mode); }
         boolean root() { return id.equals(track); }
+        boolean pending() {
+            return "待兑现".equals(state) || record() && PLAN.equals(kind) && !closed();
+        }
         boolean closed() {
-            return record() && Arrays.asList("已完结","已放弃","已兑现","已失约","已取消","已消耗","已推翻").contains(state);
+            return record() && Arrays.asList("已完成","已完结","已放弃","已兑现","已失约","已取消","已消耗","已推翻").contains(state);
         }
         // End points are exclusive. If the ending hour is unknown on the
         // relevant day, there is no evidence that this scene is still active.
@@ -255,6 +281,8 @@ final class PlotJournal {
         } else {
             List<Entry> chain=tracks.get(e.track);
             require(chain!=null && e.kind.equals(chain.get(0).kind) && !SCENE.equals(e.kind),"剧情来源无效");
+            if (e.record() && PLAN.equals(e.kind))
+                require(chain.get(0).actor.equals(e.actor),"不能更换计划所属角色");
             if (!e.by.isEmpty()) {
                 Entry source=entries.get(e.via);
                 require(source!=null && source.track.equals(e.track) && source.to.contains(e.by),"转述人不知情");

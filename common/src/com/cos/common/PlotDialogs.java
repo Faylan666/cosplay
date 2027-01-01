@@ -268,7 +268,7 @@ public final class PlotDialogs {
 
     void create(int line) {
         ui.pick("想记下什么？",new String[]{"线索 · 秘密、经历与发现","剧情线 · 从目标追踪到结局",
-                "约定 · 到期提醒与结果","物品 · 持有人与去向","场景变化 · 按剧情时间生效"},
+                "约定 · 到期提醒与结果","物品 · 持有人与去向","场景变化 · 按剧情时间生效","计划 · 目标、愿望与日程"},
                 i -> edit("",KINDS[i],RECORD,line));
     }
 

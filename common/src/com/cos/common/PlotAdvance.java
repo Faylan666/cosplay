@@ -56,7 +56,7 @@ final class PlotAdvance {
         for (Entry e:host.journal.all()) {
             if (host.journal.paused(e.track) || host.snapshot.detached(e)
                     || !e.visible(host.present,"") || !e.due.comparable(before)) continue;
-            if (SCENE.equals(e.kind)?!common.met(e):!e.state.equals("待兑现") || common.fact(e.track)!=e) continue;
+            if (SCENE.equals(e.kind)?!common.met(e):!e.pending() || common.fact(e.track)!=e) continue;
             PlotTime when=e.due.compareTo(before)>0?e.due:common.effective(e)?e.until:PlotTime.NONE;
             if (when!=PlotTime.NONE && (next==PlotTime.NONE || when.compareTo(next)<0)) next=when;
         }
@@ -105,15 +105,14 @@ final class PlotAdvance {
                 StoryBook.put(changes,field,restored.isEmpty()?"恢复为未设置":restored+"（恢复）");
             }
             if (changes.length()>0) note.append("\n生效的场景\n").append(StoryBook.describe(changes));
-            List<Entry> due=future.due();
-            if (!due.isEmpty()) {
-                note.append("\n有 ").append(due.size()).append(" 项约定待核对\n");
-                for (int i=0;i<Math.min(5,due.size());i++)
-                    note.append("· ").append(DiaryMemory.excerpt(due.get(i).text,60)).append("\n");
-            }
+            note.append(PlanSchedule.preview(future,before,next));
         } else note.append("剧情簿已暂停，排程暂不生效。\n");
         note.append("\n只在时间线中保存新时刻，不补写中途经历，不判定履约。");
-        ui.confirm("确认推进剧情？",note.toString(),"保存时间",() -> {
+        AlertDialog.Builder preview=ui.dialogs.create().setTitle("确认推进剧情？").setMessage(note.toString())
+                .setNegativeButton("取消",null);
+        if (host.group && !host.names.isEmpty() && PlotStore.enabled(host.prefs,host.id))
+            preview.setNeutralButton("个人日程",null);
+        AlertDialog dialog=preview.setPositiveButton("保存时间",(d,w) -> {
             if (!host.current()) return;
             StoryBook live=new StoryBook(host.prefs,host.id);
             JSONObject node=live.current();
@@ -125,6 +124,17 @@ final class PlotAdvance {
             if (editor!=null) editor.dismiss();
             done.run();
             ui.toast("剧情时间已设为 "+next.label());
+        }).show();
+        if (dialog.getButton(-3)!=null) dialog.getButton(-3).setOnClickListener(v -> {
+            List<String> ids=new ArrayList<>(host.names.keySet());
+            ui.pick("单独核对，不会公开",host.names.values().toArray(new String[0]),i -> {
+                String id=ids.get(i);
+                PlotView personal=new PlotView(host.snapshot,host.names,Collections.singleton(id),id,host.rows.size(),moment);
+                String summary=PlanSchedule.preview(personal,before,next);
+                ui.dialogs.create().setTitle(host.label(id)+" · "+next.label())
+                        .setMessage(summary.isEmpty()?"没有到期的个人事项":summary)
+                        .setPositiveButton("返回",null).show();
+            });
         });
     }
 }
