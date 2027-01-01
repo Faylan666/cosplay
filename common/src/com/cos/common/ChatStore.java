@@ -364,6 +364,19 @@ public final class ChatStore {
 
     private interface Source { JSONObject at(int index) throws JSONException; }
 
+    // 32 pieces per step stays well below older SQLite parameter limits.
+    // Use one numbered slot for the shared archive token.
+    private static final int BATCH=32;
+    private static final String INSERT="INSERT INTO lines(chat,seq,part,data) VALUES";
+    private static String blockInsert() {
+        StringBuilder sql=new StringBuilder(INSERT);
+        for (int i=0;i<BATCH;i++) {
+            if (i>0) sql.append(',');
+            sql.append("(?1,?,?,?)");
+        }
+        return sql.toString();
+    }
+
     private void replace(String token, int from, int end, Source items, boolean throughEnd) throws JSONException {
         replace(token, from, end, items, throughEnd, false);
     }
@@ -372,26 +385,39 @@ public final class ChatStore {
                          boolean paged) throws JSONException {
         SQLiteDatabase db = database.getWritableDatabase();
         db.beginTransaction();
-        try (SQLiteStatement add = db.compileStatement("INSERT INTO lines(chat,seq,part,data) VALUES(?,?,?,?)")) {
+        try (SQLiteStatement add=db.compileStatement(INSERT+"(?,?,?,?)");
+             SQLiteStatement block=!paged && end-from>=BATCH ? db.compileStatement(blockInsert()) : null) {
             int removed = db.delete("lines", throughEnd ? "chat=? AND seq>=?" : "chat=? AND seq=?",
                     new String[]{token, String.valueOf(paged ? end : from)});
             if (!throughEnd && removed == 0) throw new JSONException("原消息不存在");
-            add.bindString(1, token);
+            add.bindString(1,token);
+            if (block!=null) block.bindString(1,token);
+            int buffered=0;
             for (int i = from; i < end; i++) {
                 String json = items.at(i).toString();
                 if (json == null) throw new JSONException("消息格式无效");
                 // An older page can be the source of a retry. Read it before replacing it.
                 if (paged) db.delete("lines", "chat=? AND seq=?", new String[]{token, String.valueOf(i)});
-                add.bindLong(2, i);
+                // Reserve a block only when at least that many whole rows
+                // remain. Additional fragments can finish a block early.
+                boolean batch=block!=null && (buffered>0 || end-i>=BATCH);
                 for (int pos = 0, part = 0; pos < json.length(); part++) {
                     int next = Math.min(json.length(), pos + PART);
                     if (next < json.length() && Character.isLowSurrogate(json.charAt(next))) next--;
-                    add.bindLong(3, part);
-                    add.bindString(4, json.substring(pos, next));
-                    add.executeInsert();
+                    SQLiteStatement write=batch ? block : add;
+                    int slot=2+buffered*3;
+                    write.bindLong(slot,i);
+                    write.bindLong(slot+1,part);
+                    write.bindString(slot+2,json.substring(pos,next));
+                    if (!batch || ++buffered==BATCH) {
+                        write.executeInsert();
+                        buffered=0;
+                        batch=false;
+                    }
                     pos = next;
                 }
             }
+            if (buffered!=0) throw new JSONException("消息片段不完整");
             database.writes.incrementAndGet();
             db.setTransactionSuccessful();
         } finally {

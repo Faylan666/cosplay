@@ -19,7 +19,7 @@ public final class EventMemory {
     private static final Pattern UNCERTAIN = Pattern.compile("[?？]|假如|如果|要是|假设|开玩笑|也许|可能|据说|听说|你说|他说|她说|[“”「」\"]|吗[。！! ]*$");
     private static final Pattern HINT = Pattern.compile("生日|叫我|我叫|名字|喜欢|讨厌|我爱|我不|过敏|忌口|我习惯|我害怕|一起去过");
     static final class Event {
-        final int at, position;
+        final int at, position, topics;
         final String type, raw, text, day, channel;
         final boolean corrected, omitted;
         Event(int at, int position, String type, String raw, String day, JSONObject row) {
@@ -33,6 +33,7 @@ public final class EventMemory {
             corrected = !note.isEmpty();
             omitted = row.optBoolean(OMIT) || MemoryRules.sensitive(note);
             text = DiaryMemory.excerpt(corrected ? note : raw, 220);
+            topics=MemoryRules.topics(text);
         }
         String label() { return channel + (day.isEmpty() ? "" : day + " · ") + type; }
         boolean important() { return corrected || !"日常偏好".equals(type); }
@@ -77,6 +78,8 @@ public final class EventMemory {
         fallback=null;
     }
 
+    boolean completeAt(int at) { return end==at && prepared!=null; }
+
     EventMemory before(int at) {
         return end<=at ? this : fallback!=null && fallback.end<=at ? fallback : null;
     }
@@ -102,6 +105,13 @@ public final class EventMemory {
             backup=new EventMemory(prior,start,count,clock.cursor());
         for (int i = start; i < end; i++) {
             if (i==checkpointAt && i>0) backup=new EventMemory(this,i,count,clock.cursor());
+            if (viewers!=null && PagedChat.hidden(rows,i,direct)) {
+                int stop=Math.min(end,i+PagedChat.PAGE-i%PagedChat.PAGE);
+                if (i<checkpointAt) stop=Math.min(stop,checkpointAt);
+                clock.row(stop-1); // manual timeline entries still apply
+                i=stop-1;
+                continue;
+            }
             JSONObject row = rows.get(i);
             String day = clock.row(i);
             if (viewers != null && !SceneAccess.visible(row, viewers, direct)) continue;
@@ -187,7 +197,7 @@ public final class EventMemory {
             // Keep code words out of unrelated requests even within the same view.
             if ("暗号".equals(e.type) && !signals) continue;
             int score = e.type.equals(topic) || "暗号".equals(e.type) ? 100 : 0;
-            if ((topics & MemoryRules.topics(e.text)) != 0) score += 12;
+            if ((topics & e.topics) != 0) score += 12;
             int hits = 0;
             for (String term : terms) if (e.text.contains(term) && ++hits == 8) break;
             score += hits * 3;

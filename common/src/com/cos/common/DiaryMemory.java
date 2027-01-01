@@ -14,6 +14,37 @@ public final class DiaryMemory {
 
     private DiaryMemory() {}
 
+    /** Read-only source for prompt selection. Visibility, sources, speaker
+     * and pin policy must be checked afresh on every selection. Editing
+     * dialogs always parse their own mutable copy. */
+    public static final class Source<T extends Entry> {
+        public interface Decoder<T> { T read(org.json.JSONObject object) throws Exception; }
+        private String archive, raw;
+        private List<T> entries;
+
+        public List<T> read(android.content.SharedPreferences prefs,String id,Decoder<T> decoder) {
+            String text=prefs.getString("diary_"+id,"");
+            if (id.equals(archive) && text.equals(raw)) return entries;
+            entries=null;
+            raw=archive=null;
+            List<T> list=new ArrayList<>();
+            if (text.isEmpty()) return list;
+            try {
+                org.json.JSONArray data=new org.json.JSONArray(text);
+                for (int i=0;i<data.length();i++) {
+                    org.json.JSONObject row=data.optJSONObject(i);
+                    if (row!=null) list.add(decoder.read(row));
+                }
+            } catch (Exception invalid) { return list; }
+            if (text.length()<=512*1024 && list.size()<=2000) {
+                raw=text;
+                archive=id;
+                entries=java.util.Collections.unmodifiableList(list);
+            }
+            return list;
+        }
+    }
+
     public static <T extends Entry> List<T> select(List<T> diary, int limit) {
         return select(diary, limit, entry -> true);
     }

@@ -123,6 +123,13 @@ final class PlotTrail {
             backup=new PlotTrail(prior,start,count,clock.cursor());
         for (int i=start;i<end;i++) {
             if (i==checkpointAt && i>0) backup=new PlotTrail(this,i,count,clock.cursor());
+            if (viewers!=null && PagedChat.hidden(rows,i,direct)) {
+                int stop=Math.min(end,i+PagedChat.PAGE-i%PagedChat.PAGE);
+                if (i<checkpointAt) stop=Math.min(stop,checkpointAt);
+                clock.row(stop-1); // manual timeline entries still apply
+                i=stop-1;
+                continue;
+            }
             JSONObject row=rows.get(i);
             String day=clock.row(i);
             if (viewers!=null && !SceneAccess.visible(row,viewers,direct)) continue;

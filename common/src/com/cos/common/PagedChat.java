@@ -77,7 +77,8 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
         StoryDay.Cursor delta = live.checkpoint();
         int limit = historyWindow + (recall ? StoryRecall.LOOKBACK : 0);
         SceneAccess.Window recent = new SceneAccess.Window(audience, direct, end, limit);
-        EventMemory previous = remember ? memories.get(EventMemory.scope(audience,direct,timeline)) : null;
+        recent.memoryScope=remember ? EventMemory.scope(audience,direct,timeline) : "";
+        EventMemory previous=remember ? memories.get(recent.memoryScope) : null;
         SceneAccess.Window prior = null;
         if (audience!=null) for (SceneAccess.Window saved:windows) {
             if (saved.end<=end && saved.limit>=limit && saved.direct.equals(direct)
@@ -93,9 +94,14 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
             relationships.run(copy);
             copy.warming = null;
             clock.at(end);
-            if (audience != null) recent.rows = SceneAccess.extend(copy, audience, direct, end, limit, earlier);
-            if (remember) built[0] = EventMemory.scan(copy, end, audience, direct, timeline, previous);
-            if (recall) recent.recap = audience == null ? EventMemory.recap(copy, end, historyWindow, built[0])
+            boolean same=earlier!=null && earlier.end==end && earlier.limit==limit;
+            if (audience!=null) recent.rows=same ? earlier.rows
+                    : SceneAccess.extend(copy,audience,direct,end,limit,earlier);
+            if (remember) built[0]=previous!=null && previous.completeAt(end) ? previous
+                    : EventMemory.scan(copy,end,audience,direct,timeline,previous);
+            if (recall && same && earlier.recap!=null && recent.memoryScope.equals(earlier.memoryScope)
+                    && (!remember || previous==built[0])) recent.recap=earlier.recap;
+            else if (recall) recent.recap = audience == null ? EventMemory.recap(copy, end, historyWindow, built[0])
                     : EventMemory.recap(recent.rows, recent.rows.size(), historyWindow, built[0]);
         }, () -> {
             live.publish(delta);

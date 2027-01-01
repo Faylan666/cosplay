@@ -40,6 +40,7 @@ public final class SceneAccess {
         final int end, limit;
         List<JSONObject> rows;
         String recap;
+        String memoryScope;
         // Keep at most three short scoped windows. Do not pin giant messages.
         boolean small() {
             int remaining=256*1024;
