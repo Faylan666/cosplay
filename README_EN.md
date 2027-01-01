@@ -4,7 +4,7 @@
 
 ## Overview
 
-cos and coss are native Android apps for AI roleplay, written in Java. Create a character, define the setting, and continue the story across sessions. Both apps work with DeepSeek and services that support the OpenAI-compatible `/chat/completions` endpoint.
+cos and coss are native Android apps for AI roleplay, written in Java. Create a character, define the setting, and continue the story across sessions. Both apps support OpenAI Chat Completions, Anthropic Messages and OpenAI Responses for text conversations.
 
 | Download | Chat mode |
 |---|---|
@@ -14,7 +14,7 @@ cos and coss are native Android apps for AI roleplay, written in Java. Create a 
 ## Quick start
 
 1. Install either APK on Android 6.0 or later. You can install both on the same device. The interface is in Chinese.
-2. Open Settings (设置) and enter your own API key. The defaults are `https://api.deepseek.com/v1` and `deepseek-chat`. For another provider, change both the base URL and model name.
+2. Open 设置 → 模型服务. Choose a protocol, enter the base URL and your API key, then tap 获取模型 to search and select a text model. You can enter an ID manually. For DeepSeek, select OpenAI and use `https://api.deepseek.com/v1`. Test the connection and save.
 3. Create a save (存档), set up or import a character profile (人设), and send your first message.
 
 ## Long conversations
@@ -23,7 +23,13 @@ Open 设置 → 聊天参数与上下文 to adjust temperature (default 0.8), ma
 
 Enable request previews to inspect the conversation and memories before sending. Cancelling keeps your input. Tap a long message to expand it. Streaming speed is optional. After a stream interruption, continue or try again. Copy any unfinished text you want to keep before closing the dialog.
 
-## New in cos 8.1 and coss 7.1
+## New in cos 8.2 and coss 7.2
+
+In 关系与表达 → 人设成长, choose whether a character can change how they delegate, express personal needs and collaborate with the player. Each change requires two exchanges and your confirmation. Choose zero, one (default) or two steps per trait. Review the evidence or undo decisions at any time. Original character files stay intact.
+
+The model picker uses the configured service’s model directory. It sends no conversations. The connection test sends a short prompt and can incur charges. Existing configurations use OpenAI Chat Completions by default. [Guide in Chinese](docs/GROWTH-8.2.md) · [Test results](docs/TESTING-8.2.md)
+
+## Review and recovery
 
 Review proposed item changes and rescheduled meetings in 剧情簿. Compare same-name records and exclude outdated memories or diaries individually. Long-press the latest generated reply and select 检查 / 局部重写 → 本轮发送依据 to inspect the messages sent for that reply. These views may contain private information.
 
@@ -31,7 +37,7 @@ A local checkpoint can recover an unfinished visible stream in its original chat
 
 ## Story journal
 
-You can install the matching APK directly over the published cos 8.0 or coss 7.0. Export a backup first and leave the old app installed.
+You can install the matching APK directly over the published cos 8.1 or coss 7.1. Export a backup first and leave the old app installed.
 
 Open 剧情簿 beside the story clock or from 日记. Long-press a message and choose 记入剧情簿 to link a clue, promise, item or story arc to its source. Review local suggestions with 从聊天整理. Track handoffs, set a weather change to start when a task is finished, or preview a jump to the next appointment. A deadline never decides the outcome for you.
 

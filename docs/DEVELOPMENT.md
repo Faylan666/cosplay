@@ -136,17 +136,23 @@ GitHub Actions 对推送和拉取请求执行普通回归，保留测试日志�
 - `ChatFlow` 与 `TurnDraft` 按存档、消息指纹和请求摘要核对中断片段。普通流式请求最多每 750 毫秒保存一次，后台和错误时另行尝试。仅保存片段和摘要，完整对话请求仅在内存中用于最近回复检查。
 - 见[操作指南](REVIEW-8.1.md)与[验证记录](TESTING-8.1.md)。
 
+## cos 8.2 / coss 7.2
+
+- `PersonaGrowth` 在本机配对近期的两段经历，保存消息位置、指纹和方向。生成时只使用能在本次可见记录中重验的证据。角色卡不接收模型写入。分支在截断消息时同步清理后续依据。
+- `ModelProtocol` 负责文本请求转换、鉴权和返回事件映射。`ChatApi.Request` 禁止跟随重定向，只在完整结束时提交输出。附加请求头和密钥分别加密，不进入请求预览、应用备份或错误正文。
+- 测试可单独运行 `bash tests/run.sh jvm` 或 `bash tests/run.sh ui`。协议测试使用回环 HTTP 服务，覆盖连接和断流，无需 API Key。参见[功能说明](GROWTH-8.2.md)与[实测结果](TESTING-8.2.md)。
+
 ### 覆盖安装检查
 
-检查基线是已发布的 cos 8.0（`com.cos.chat`，66）和 coss 7.0（`com.coss.group`，64）。cos 8.1 和 coss 7.1 的版本号分别为 68 和 66。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
+检查基线是已发布的 cos 8.1（`com.cos.chat`，68）和 coss 7.1（`com.coss.group`，66）。cos 8.2 和 coss 7.2 的版本号分别为 70 和 68。两款应用继续使用同一份原始签名密钥。相同的调试证书名称和别名不能证明签名相同。
 
 在持有原密钥的环境中设置 `KS_FILE`、`KS_ALIAS` 和 `KS_PASS`，将旧版 APK 存入独立目录。以下检查会先核对原始文件散列，再检查两版包名、版本名、版本号、ZIP 对齐、证书 SHA-256 和 v1、v2、v3 签名。失败时请停止发布，保留用户现有安装。
 
 ```bash
-gh release download cos-8.0-coss-7.0 --dir ../published-8.0 --pattern '*.apk'
+gh release download cos-8.1-coss-7.1 --dir ../published-8.1 --pattern '*.apk'
 bash build.sh cos
 bash build.sh coss
-bash scripts/verify-upgrade.sh ../published-8.0
+bash scripts/verify-upgrade.sh ../published-8.1
 ```
 
 在测试设备安装旧包，创建包含私聊、日记和长历史的虚构存档。使用 `adb install -r` 分别安装新版，重新启动并核对存档归属、早期消息、密钥迁移和恢复副本。不要将签名文件、口令或真实存档提交到 Git。若将来改用新的发布密钥，需要保留旧密钥，先验证签名轮换支持情况，并继续为 Android 6 等旧设备提供兼容签名。
