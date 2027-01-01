@@ -23,7 +23,13 @@ Open 设置 → 聊天参数与上下文 to adjust temperature (default 0.8), ma
 
 Enable request previews to inspect the conversation and memories before sending. Cancelling keeps your input. Tap a long message to expand it. Streaming speed is optional. After a stream interruption, continue or try again. Copy any unfinished text you want to keep before closing the dialog.
 
-## New in cos 8.2 and coss 7.2
+## New in cos 8.3 and coss 7.3
+
+Open 剧情簿 → 角色计划 to record goals, wishes, priorities, obstacles and appointments. Preview due items and scheduling conflicts before advancing the story clock. Outcomes stay unknown until you record them.
+
+Use 补写离场经历 to write a personal recollection or review a single optional model request. Edit or discard the draft before saving. In coss, returning to the group leaves each character’s knowledge intact. [Guide in Chinese](docs/PLANS-8.3.md) · [Test results](docs/TESTING-8.3.md)
+
+## Character growth and model selection
 
 In 关系与表达 → 人设成长, choose whether a character can change how they delegate, express personal needs and collaborate with the player. Each change requires two exchanges and your confirmation. Choose zero, one (default) or two steps per trait. Review the evidence or undo decisions at any time. Original character files stay intact.
 
@@ -37,7 +43,7 @@ A local checkpoint can recover an unfinished visible stream in its original chat
 
 ## Story journal
 
-You can install the matching APK directly over the published cos 8.1 or coss 7.1. Export a backup first and leave the old app installed.
+You can install the matching APK directly over the published cos 8.2 or coss 7.2. Export a backup first and leave the old app installed.
 
 Open 剧情簿 beside the story clock or from 日记. Long-press a message and choose 记入剧情簿 to link a clue, promise, item or story arc to its source. Review local suggestions with 从聊天整理. Track handoffs, set a weather change to start when a task is finished, or preview a jump to the next appointment. A deadline never decides the outcome for you.
 
