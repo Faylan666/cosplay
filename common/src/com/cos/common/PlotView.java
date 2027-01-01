@@ -7,62 +7,121 @@ import static com.cos.common.PlotJournal.*;
 /** Reduce only the events that this audience can know. Filtering after a global
  * reduction would tell absent characters which of their memories have changed. */
 final class PlotView {
+    private final Reduction data;
     private final Map<String,String> names;
-    private final Map<String,List<Entry>> history=new LinkedHashMap<>();
-    private final Map<String,Entry> scene=new LinkedHashMap<>();
-    private final Map<String,Entry> witnessed=new HashMap<>();
-    private final List<Entry> visible=new ArrayList<>();
     private final PlotTime now;
     private final boolean shared;
     private final String direct;
 
-    PlotView(PlotSnapshot snapshot, Map<String,String> names, Collection<String> viewers,
-             String direct, int end, StoryDay.Moment moment) {
-        this.names=names;
-        this.direct=direct;
-        now=PlotTime.now(moment);
-        shared=viewers!=null && direct.isEmpty();
-        PlotJournal journal=snapshot.journal;
-        if ((viewers!=null)!=journal.group) return;
-        for (Entry e:journal.all()) {
-            if (e.at>end || snapshot.detached(e) || journal.paused(e.track) || !e.visible(viewers,direct)) continue;
-            visible.add(e);
-            if (e.record() && !SCENE.equals(e.kind)) witnessed.put(e.track,e);
-        }
-        // A condition may have become true long after the schedule was
-        // created. Never consult an invisible completion or a rumour.
-        Iterator<Entry> it=visible.iterator();
-        while (it.hasNext()) {
-            Entry e=it.next();
-            if (SCENE.equals(e.kind)) {
-                // Never include a future surprise (even its title or its existence).
-                if (!e.inWindow(now) || !met(e)) { it.remove(); continue; }
-                Entry old=scene.get(e.state);
-                if (old==null || e.due.compareTo(old.due)>=0) scene.put(e.state,e);
+    /** Immutable audience-specific facts, plus a bounded, lazily rendered label cache. */
+    static final class Reduction {
+        final Map<String,String> names;
+        final List<String> viewers;
+        final String direct;
+        final int end;
+        final StoryDay.Moment moment;
+        final PlotTime now;
+        final Map<String,List<Entry>> history=new LinkedHashMap<>();
+        final Map<String,Entry> scene=new LinkedHashMap<>();
+        final Map<String,Entry> witnessed=new HashMap<>();
+        final List<Entry> visible=new ArrayList<>(), due=new ArrayList<>(), candidates=new ArrayList<>();
+        final Map<String,Entry> byId=new HashMap<>();
+        private final Map<Entry,String> labels=new IdentityHashMap<>();
+        private int remaining=256*1024;
+
+        Reduction(PlotSnapshot snapshot,Map<String,String> names,Collection<String> viewers,
+                  String direct,int end,StoryDay.Moment moment) {
+            this.names=new HashMap<>(names);
+            this.viewers=viewers==null ? null : new ArrayList<>(viewers);
+            this.direct=direct;
+            this.end=end;
+            this.moment=moment;
+            now=PlotTime.now(moment);
+            PlotJournal journal=snapshot.journal;
+            if ((viewers!=null)!=journal.group) return;
+            for (Entry e:journal.all()) {
+                if (e.at>end || snapshot.detached(e) || journal.paused(e.track) || !e.visible(viewers,direct)) continue;
+                visible.add(e);
+                if (e.record() && !SCENE.equals(e.kind)) witnessed.put(e.track,e);
             }
-            if (!history.containsKey(e.track)) history.put(e.track,new ArrayList<>());
-            history.get(e.track).add(e);
+            // Conditions may become true long after scheduling. Only consult
+            // evidence that was visible at the requested point in the story.
+            Iterator<Entry> it=visible.iterator();
+            while (it.hasNext()) {
+                Entry e=it.next();
+                if (SCENE.equals(e.kind)) {
+                    if (!e.inWindow(now) || !met(e)) { it.remove(); continue; }
+                    Entry old=scene.get(e.state);
+                    if (old==null || e.due.compareTo(old.due)>=0) scene.put(e.state,e);
+                }
+                byId.put(e.id,e);
+                if (!history.containsKey(e.track)) history.put(e.track,new ArrayList<>());
+                history.get(e.track).add(e);
+            }
+            for (String track:history.keySet()) {
+                Entry e=witnessed.get(track);
+                if (e!=null && e.pending() && e.due.reached(now)) due.add(e);
+            }
+            Set<String> seen=new HashSet<>();
+            for (int i=visible.size()-1;i>=0;i--) {
+                Entry e=visible.get(i);
+                if (!SCENE.equals(e.kind) && (direct.isEmpty() || !direct.equals(e.by)) && seen.add(e.track))
+                    candidates.add(e);
+            }
+        }
+
+        boolean matches(Map<String,String> names,Collection<String> viewers,String direct,
+                        int end,StoryDay.Moment moment) {
+            if (this.end!=end || !this.direct.equals(direct) || !this.names.equals(names)) return false;
+            if (this.moment==null ? moment!=null : moment==null || !this.moment.same(moment)) return false;
+            if (viewers==null || this.viewers==null) return this.viewers==viewers;
+            return this.viewers.equals(viewers instanceof List ? viewers : new ArrayList<>(viewers));
+        }
+
+        boolean met(Entry e) {
+            Entry fact=witnessed.get(e.gate);
+            return e.gate.isEmpty() || fact!=null && fact.state.equals(e.outcome);
+        }
+
+        synchronized String label(Entry e) {
+            String value=labels.get(e);
+            if (value==null) {
+                value=line(e,names,now);
+                if (remaining>=value.length() && byId.get(e.id)==e) {
+                    remaining-=value.length();
+                    labels.put(e,value);
+                }
+            }
+            return value;
         }
     }
 
-    boolean met(Entry e) {
-        Entry fact=witnessed.get(e.gate);
-        return e.gate.isEmpty() || fact!=null && fact.state.equals(e.outcome);
+    PlotView(PlotSnapshot snapshot,Map<String,String> names,Collection<String> viewers,
+             String direct,int end,StoryDay.Moment moment) {
+        int boundary=Math.min(end,snapshot.lastPosition);
+        Reduction saved=snapshot.reduction;
+        if (saved==null || !saved.matches(names,viewers,direct,boundary,moment)) {
+            saved=new Reduction(snapshot,names,viewers,direct,boundary,moment);
+            snapshot.reduction=saved;
+        }
+        data=saved;
+        this.names=saved.names;
+        this.direct=direct;
+        now=saved.now;
+        shared=viewers!=null && direct.isEmpty();
     }
 
-    Entry fact(String track) { return witnessed.get(track); }
-    boolean effective(Entry e) { return e==scene.get(e.state); }
+    boolean met(Entry e) { return data.met(e); }
+    Entry fact(String track) { return data.witnessed.get(track); }
+    boolean effective(Entry e) { return e==data.scene.get(e.state); }
 
-    List<Entry> knownChanges() { return Collections.unmodifiableList(visible); }
-    String display(Entry e) { return line(e,names,now); }
+    List<Entry> knownChanges() { return Collections.unmodifiableList(data.visible); }
+    String display(Entry e) { return data.label(e); }
 
-    Entry known(String id) {
-        for (Entry e:visible) if (e.id.equals(id)) return e;
-        return null;
-    }
+    Entry known(String id) { return data.byId.get(id); }
 
     List<Entry> changes(String track) {
-        List<Entry> chain=history.get(track);
+        List<Entry> chain=data.history.get(track);
         return chain==null ? Collections.emptyList() : Collections.unmodifiableList(chain);
     }
 
@@ -77,19 +136,11 @@ final class PlotView {
     }
 
     void apply(JSONObject state) {
-        for (Entry e:scene.values()) StoryBook.put(state,e.state,e.text);
+        for (Entry e:data.scene.values()) StoryBook.put(state,e.state,e.text);
     }
 
-    List<Entry> due() {
-        List<Entry> list=new ArrayList<>();
-        for (String track:history.keySet()) {
-            Entry e=witnessed.get(track);
-            if (e!=null && e.pending() && e.due.reached(now)) list.add(e);
-        }
-        return list;
-    }
-
-    int dueCount() { return due().size(); }
+    List<Entry> due() { return new ArrayList<>(data.due); }
+    int dueCount() { return data.due.size(); }
 
     static String name(Map<String,String> names,String uid) {
         String value=names.get(uid);
@@ -135,19 +186,26 @@ final class PlotView {
         final Set<String> pairs=new HashSet<>();
         final boolean question, item, relayed, appointment, arc, recap, when, pastPromises;
         boolean itemNamed, exactItem;
+        private static final java.util.regex.Pattern MATCH_QUESTION=java.util.regex.Pattern.compile("如何|何不同|何区别|结果|谁|什么|哪里|哪儿|怎么|还有|记得|核对|回顾|确认|几[时点月号天]|多[久长晚]|是[否不]|吗|[？?]");
+        private static final java.util.regex.Pattern MATCH_ITEM=java.util.regex.Pattern.compile("拿着|谁的|交给|在谁|还给|手里|保管|携带|物品|钥匙|归谁|谁拿|用完|放在哪");
+        private static final java.util.regex.Pattern MATCH_RELAYED=java.util.regex.Pattern.compile("听说|说过|谁说|转告|转述|口令|暗号|秘密|知道|澄清|消息|听清|传闻|听到");
+        private static final java.util.regex.Pattern MATCH_APPOINTMENT=java.util.regex.Pattern.compile("上次|这次|结果|交接|刚才发生|约[好定会]|[失守赴履违补]约|见面|碰面|迟到|来得及|多久|几点|兑现|承诺|答应|安排|日程");
+        private static final java.util.regex.Pattern MATCH_RECAP=java.util.regex.Pattern.compile("来龙去脉|怎么发展|回顾|之前的进展|一路上|前情|复盘|串起来|从头|过程|从第一步");
+        private static final java.util.regex.Pattern MATCH_PASTPROMISES=java.util.regex.Pattern.compile("上次|这次.*结果|前一次|失约|补约|守约|原来约|当时约|改约|改期");
+        private static final java.util.regex.Pattern MATCH_ARC=java.util.regex.Pattern.compile("有空|没空|忙|邀请|一起|改约|愿望|阻碍|任务|目标|下一步|接下来|去哪|计划|进展|调查|商定|完成|结束|完结|做完");
+        private static final java.util.regex.Pattern MATCH_WHEN=java.util.regex.Pattern.compile("什么时候|哪天|当时|何时|几号|最初|第一次|获知");
         Query(String message) {
             text=DiaryMemory.excerpt(message,500);
             for (int i=1;i<text.length() && i<=160;i++) pairs.add(text.substring(i-1,i+1));
-            question=matches("如何|何不同|何区别|结果|谁|什么|哪里|哪儿|怎么|还有|记得|核对|回顾|确认|几[时点月号天]|多[久长晚]|是[否不]|吗|[？?]");
-            item=matches("拿着|谁的|交给|在谁|还给|手里|保管|携带|物品|钥匙|归谁|谁拿|用完|放在哪");
-            relayed=matches("听说|说过|谁说|转告|转述|口令|暗号|秘密|知道|澄清|消息|听清|传闻|听到");
-            appointment=matches("上次|这次|结果|交接|刚才发生|约[好定会]|[失守赴履违补]约|见面|碰面|迟到|来得及|多久|几点|兑现|承诺|答应|安排|日程");
-            recap=matches("来龙去脉|怎么发展|回顾|之前的进展|一路上|前情|复盘|串起来|从头|过程|从第一步");
-            pastPromises=recap || matches("上次|这次.*结果|前一次|失约|补约|守约|原来约|当时约|改约|改期");
-            arc=recap || matches("有空|没空|忙|邀请|一起|改约|愿望|阻碍|任务|目标|下一步|接下来|去哪|计划|进展|调查|商定|完成|结束|完结|做完");
-            when=matches("什么时候|哪天|当时|何时|几号|最初|第一次|获知");
+            question=MATCH_QUESTION.matcher(text).find();
+            item=MATCH_ITEM.matcher(text).find();
+            relayed=MATCH_RELAYED.matcher(text).find();
+            appointment=MATCH_APPOINTMENT.matcher(text).find();
+            recap=MATCH_RECAP.matcher(text).find();
+            pastPromises=recap || MATCH_PASTPROMISES.matcher(text).find();
+            arc=recap || MATCH_ARC.matcher(text).find();
+            when=MATCH_WHEN.matcher(text).find();
         }
-        boolean matches(String pattern) { return java.util.regex.Pattern.compile(pattern).matcher(text).find(); }
         boolean namesItem(Entry e) {
             if (!ITEM.equals(e.kind) || !e.record() || e.subject.isEmpty()) return false;
             if (text.contains(e.subject)) return true;
@@ -169,7 +227,7 @@ final class PlotView {
     }
 
     private int score(Entry e,Query query,boolean recent) {
-        int score=query.relevance(e,line(e,names,now));
+        int score=query.relevance(e,data.label(e));
         // A recent resolution still matters, even on the following short reply.
         if (e.closed() && score==0 && !recent) return 0;
         if (e.pending() && e.due.reached(now)) score+=26;
@@ -179,7 +237,7 @@ final class PlotView {
     }
 
     private String reminder(Entry e,Query query,String history) {
-        if (!query.question || query.relevance(e,line(e,names,now))==0
+        if (!query.question || query.relevance(e,data.label(e))==0
                 && !(query.recap && ITEM.equals(e.kind))) return "";
         if ("持有".equals(e.state)) {
             String holder=e.holder.isEmpty()?"玩家本人":name(names,e.holder);
@@ -198,7 +256,7 @@ final class PlotView {
                     +"，"+DiaryMemory.excerpt(clean(e.text),55)+history;
         }
         String remaining=e.pending()?e.due.until(now):"";
-        return when+line(e,names,now)+(remaining.isEmpty()?"":"（"+remaining+"）")+history;
+        return when+data.label(e)+(remaining.isEmpty()?"":"（"+remaining+"）")+history;
     }
 
     // Show former outcomes only for an explicit retrospective. A rescheduled
@@ -218,7 +276,7 @@ final class PlotView {
     }
 
     private String render(Entry e) {
-        String line=line(e,names,now);
+        String line=data.label(e);
         List<Entry> chain=changes(e.track);
         // A rumour does not erase direct evidence. A clarification replaces the
         // earlier claim, without including the erroneous wording again.
@@ -227,7 +285,7 @@ final class PlotView {
                 Entry previous=chain.get(i);
                 if (!direct.isEmpty() && direct.equals(previous.by)) continue;
                 if (previous.record() || CLARIFY.equals(previous.mode)) {
-                    line+="（另有记录："+DiaryMemory.excerpt(line(previous,names,now),120)+"）";
+                    line+="（另有记录："+DiaryMemory.excerpt(data.label(previous),120)+"）";
                     break;
                 }
             }
@@ -243,15 +301,13 @@ final class PlotView {
     String prompt(String input,int budget,StringBuilder hint) {
         Query query=new Query(input);
         TreeMap<Integer,List<Entry>> ranked=new TreeMap<>(Collections.reverseOrder());
-        Set<String> seen=new HashSet<>();
-        for (int i=visible.size()-1;i>=0;i--) {
-            Entry e=visible.get(i);
-            if (SCENE.equals(e.kind) || !direct.isEmpty() && direct.equals(e.by) || !seen.add(e.track)) continue;
+        int position=0;
+        for (Entry e:data.candidates) {
             if (query.namesItem(e)) {
                 query.itemNamed=true;
                 if (query.text.contains(e.subject)) query.exactItem=true;
             }
-            int score=score(e,query,seen.size()<=4);
+            int score=score(e,query,++position<=4);
             if (score==0) continue;
             if (!ranked.containsKey(score)) ranked.put(score,new ArrayList<>());
             ranked.get(score).add(e);
@@ -296,7 +352,7 @@ final class PlotView {
     JSONArray forDiary(int from,JSONArray links) {
         JSONArray lines=new JSONArray();
         int remaining=800;
-        for (Entry e:visible) {
+        for (Entry e:data.visible) {
             if (e.at<from || SCENE.equals(e.kind) || !direct.isEmpty() && direct.equals(e.by)) continue;
             // A later date inferred at the end of the batch cannot change how
             // an earlier appointment was experienced.
