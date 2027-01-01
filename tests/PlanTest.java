@@ -96,6 +96,38 @@ public final class PlanTest {
         raw=new PlotJournal(raw,true).toggle(root.id);
         raw=new PlotJournal(raw,true).undo(root.id);
         check(!view("b").prompt("结果",1200).contains("收到通知"));
+        largeCast();
         System.out.println("Role plans, conflicts, rescheduling, diary and hearsay isolation passed");
+    }
+
+    private static void largeCast() throws Exception {
+        Map<String,String> cast=new LinkedHashMap<>();
+        for(int i=0;i<20;i++) cast.put("r"+i,"角色"+i);
+        List<JSONObject> rows=Collections.emptyList();
+        StoryDay.Moment moment=new StoryDay.Moment("第90天","13:00","",false);
+        PlotTime next=PlotTime.now(moment),before=PlotTime.parse("第1天","03:00");
+        JSONArray entries=new JSONArray();
+        for (int i=0;i<1000;i++) {
+            Draft d=new Draft();
+            d.actor="r"+(i%20); d.kind=PLAN; d.horizon="日程";
+            d.due=PlotTime.parse("第"+(i/40+1)+"天","09:00");
+            d.subject="事件"+i;
+            d.text="代号#"+d.actor+"#";
+            d.addressed(PERSON,Collections.singleton(d.actor));
+            entries.put(d.freeze("",0));
+        }
+        String raw=new JSONObject().put("version",1).put("entries",entries).put("paused",new JSONArray()).toString();
+        PlotSnapshot snapshot=new PlotSnapshot(raw,true,rows);
+        if(snapshot.journal.size()!=1000)throw new AssertionError(snapshot.error);
+        for (String actor:cast.keySet()) {
+            PlotView v=new PlotView(snapshot,cast,Collections.singleton(actor),actor,0,moment);
+            String preview=PlanSchedule.preview(v,before,next);
+            if(v.dueCount()!=50||preview.split("时间冲突",-1).length!=51)throw new AssertionError();
+            String result=preview+v.prompt("我想知道结果",1800)+v.forDiary(0,new JSONArray());
+            for (String other:cast.keySet()) if(result.contains("#"+other+"#")!=other.equals(actor))throw new AssertionError();
+        }
+        PlotView room=new PlotView(snapshot,cast,cast.keySet(),"",0,moment);
+        if(room.dueCount()!=0||!room.prompt("我想知道结果",1800).isEmpty()||room.forDiary(0,new JSONArray()).length()!=0)throw new AssertionError();
+        System.out.println("PASS 1000 entries, 20 isolated roles, 50 private conflicts each, 0 public entries");
     }
 }
