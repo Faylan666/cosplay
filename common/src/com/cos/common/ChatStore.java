@@ -159,10 +159,8 @@ public final class ChatStore {
                 scan(raw,0,size,(index,text) -> {
                     if ((index & 255)==0) notify.update(index);
                     if (index>0) writer.write(',');
-                    // Never copy untrusted SQLite fragments straight into JSON.
-                    String checked=new JSONObject(text).toString();
-                    if (checked==null) throw new JSONException("消息格式无效");
-                    writer.write(checked);
+                    // Verify the entire row before including it in the backup.
+                    writer.write(StoredMessage.checked(text));
                 });
             } catch (JSONException invalid) { throw new java.io.IOException(invalid); }
         });
@@ -187,7 +185,7 @@ public final class ChatStore {
             long end = DatabaseUtils.longForQuery(database.getReadableDatabase(),
                     "SELECT MAX(seq) FROM lines WHERE chat=?", new String[]{raw});
             if (size <= 0 || end != size - 1) throw new JSONException("聊天记录不连续");
-            ((PagedChat)log).open(size, (from, to) -> rows(raw, from, to), () -> failed = id);
+            ((PagedChat)log).open(size, reader(raw), () -> failed = id);
             ((PagedChat)log).hints(database.hints(raw));
         } else {
             JSONArray rows = read(id);
@@ -200,7 +198,7 @@ public final class ChatStore {
 
     private void attach(List<JSONObject> log, String token, String id) {
         if (log instanceof PagedChat) {
-            ((PagedChat)log).persisted((from, to) -> rows(token, from, to), () -> failed = id);
+            ((PagedChat)log).persisted(reader(token), () -> failed = id);
             ((PagedChat)log).hints(database.hints(token));
         }
     }
@@ -504,6 +502,20 @@ public final class ChatStore {
             });
             if (hints!=null) hints.save(pages);
         } catch (java.io.IOException cancelled) { throw new JSONException("已取消"); }
+    }
+
+    private PagedChat.Reader reader(String token) {
+        return new PagedChat.BodyReader() {
+            public JSONArray read(int start,int end) throws JSONException {
+                return rows(token,start,end);
+            }
+            public String[] bodies(int start,int end) throws JSONException {
+                String[] result=new String[end-start];
+                try { scan(token,start,end,(index,text)->result[index-start]=StoredMessage.body(text)); }
+                catch (java.io.IOException impossible) { throw new AssertionError(impossible); }
+                return result;
+            }
+        };
     }
 
     private JSONArray rows(String token, int from, int end) throws JSONException {

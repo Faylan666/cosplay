@@ -175,11 +175,13 @@ final class SearchIndex {
                 long bits=saved!=null ? saved.candidates(name,favorites) : favorites ? info.stars : HistoryPages.FULL;
                 Terms terms=saved!=null ? saved.terms : info.terms;
                 if (bits!=0 && terms.possible(keyword)) {
+                    String[] bodies=keyword.isEmpty() ? null : rows.searchBodies(first);
                     while (bits!=0) {
                         int bit=63-Long.numberOfLeadingZeros(bits);
                         int i=first+bit;
                         if (keyword.isEmpty()) hits.add(i,0,0);
-                        else match(hits,matcher,keyword,ChatApi.string(rows.get(i),"content"),i);
+                        else match(hits,matcher,keyword,bodies==null ?
+                                ChatApi.string(rows.get(i),"content") : bodies[bit],i);
                         bits^=1L<<bit;
                     }
                 }

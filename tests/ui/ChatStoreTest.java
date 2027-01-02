@@ -457,6 +457,38 @@ public class ChatStoreTest {
         }
     }
 
+    @Test public void persistedBodySearchMatchesOriginalAndExportIsExactlyOneRowPerMessage() throws Exception {
+        List<JSONObject> original=sample(434);
+        original.get(3).put("content","旧港口 🌙");
+        original.get(71).put("content","下雨了\n港口边的⚓").put("favorite",true);
+        original.get(179).put("content","港口").put("otherReplies",
+                new JSONArray().put(new JSONObject().put("content","隐藏分支")));
+        original.get(240).put("content","\"}],\"metadata\":{},\"messages\":[{\"content\":\"港口");
+        original.get(410).put("content","港口在尾页");
+        migrate("projection",original);
+        PagedChat log=new PagedChat();
+        store.load("projection",log);
+        PagedChat copy=log.snapshot();
+        SearchIndex index=log.search("我","",Collections.emptyMap());
+        SearchIndex.Matches hits=index.find(copy,"港口",null,false,null,index.revision());
+        assertEquals(5,hits.size);
+        int pos=0;
+        for (int i:new int[]{410,240,179,71,3}) {
+            assertEquals(i,hits.index(pos));
+            assertEquals(original.get(i).getString("content").indexOf("港口"),hits.offset(pos++));
+        }
+        assertEquals(1,log.pagesRead());
+        assertEquals(0,index.find(copy,"隐藏分支",null,false,null,index.revision()).size);
+        assertEquals(71,index.find(copy,"港口",null,true,null,index.revision()).index(0));
+        for (boolean gzip:new boolean[]{true,false}) {
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            store.export("projection",new JSONObject().put("messages",new JSONArray()),out,gzip,k->{});
+            JSONObject backup=new JSONObject(ArchiveFiles.read(new ByteArrayInputStream(out.toByteArray())));
+            assertEquals(1,backup.length());
+            assertEquals(new JSONArray(original).toString(),backup.getJSONArray("messages").toString());
+        }
+    }
+
     @Test public void pageHintsSurviveReopeningAndRejectStaleOrDamagedData() throws Exception {
         List<JSONObject> rows=sample(647);
         rows.get(6).put("content","【第7天】下午3点，车站有风。").put("favorite",true);

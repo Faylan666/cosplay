@@ -13,6 +13,24 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
     static final int PAGE = 60;
     interface Reader { JSONArray read(int start, int end) throws JSONException; }
 
+    interface BodyReader extends Reader {
+        String[] bodies(int start,int end) throws JSONException;
+    }
+
+    // Project only full, persisted pages on a background search snapshot.
+    // Live/bound rows and partial pages always use get() and keep identity.
+    String[] searchBodies(int first) {
+        if (!(reader instanceof BodyReader) || unavailable!=null || !bound.isEmpty() ||
+                playerIndex>=0 || first+PAGE>prefix || cache.containsKey(first)) return null;
+        try {
+            pagesRead++;
+            return ((BodyReader)reader).bodies(first,first+PAGE);
+        } catch (JSONException | RuntimeException invalid) {
+            broken=true;
+            throw new IllegalStateException("聊天读取失败",invalid);
+        }
+    }
+
     private Reader reader;
     private SearchIndex search;
     SearchIndex search(String player,String main,Map<String,String> members) {
