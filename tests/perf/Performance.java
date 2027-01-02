@@ -45,8 +45,12 @@ public final class Performance {
 
     private void time(String label,Job job) throws Exception { time(label,samples,job); }
     private void time(String label,int count,Job job) throws Exception {
+        time(label,count,null,job);
+    }
+    private void time(String label,int count,Job setup,Job job) throws Exception {
         long[] values=new long[count];
         for (int i=0;i<count;i++) {
+            if (setup!=null) setup.run(i);
             long t=System.nanoTime();
             sum+=job.run(i);
             values[i]=System.nanoTime()-t;
@@ -255,10 +259,96 @@ public final class Performance {
         JSONArray exported=new JSONObject(ArchiveFiles.read(new ByteArrayInputStream(bytes[0]))).getJSONArray("messages");
         assertEquals(n,exported.length());
         assertEquals(line(4,false).toString(),exported.getJSONObject(4).toString());
-        time("stage",i->{
-            String token=store.stage(exported,k->{});
-            store.discard(token);
+        String[] last={null};
+        time("stage",samples,i->{
+            if (last[0]!=null) store.discard(last[0]);
+            return 0;
+        },i->{
+            last[0]=store.stage(exported,k->{});
             return exported.length();
+        });
+        store.discard(last[0]);
+    }
+
+    private void transfers() throws Exception {
+        // A freshly installed update has no hints from the old app. Remove
+        // them outside the measured interval on the isolated test database.
+        java.lang.reflect.Field helper=ChatStore.class.getDeclaredField("database");
+        helper.setAccessible(true);
+        android.database.sqlite.SQLiteDatabase db=((android.database.sqlite.SQLiteOpenHelper)
+                helper.get(store)).getWritableDatabase();
+        boolean indexed=android.database.DatabaseUtils.longForQuery(db,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='page_hints_v1'",null)!=0;
+        String token=prefs.getString("log_dense","");
+        time("legacyClock",samples,i->{
+            if (indexed) db.delete("page_hints_v1","chat=?",new String[]{token});
+            return 0;
+        },i->backgroundClock());
+        time("reopenClock",i->backgroundClock());
+        PagedChat dense=open("dense");
+        turn(dense,cast,"",true);
+        time("denseAppendAndSave",i->{
+            dense.add(line(dense.size(),false));
+            dense.add(line(dense.size(),false));
+            store.save("dense",dense,true);
+            return turn(dense,cast,"",true);
+        });
+    }
+
+    private long backgroundClock() throws Exception {
+        PagedChat log=open("dense");
+        boolean[] ready={false};
+        String[] day={null};
+        log.prepare(copy->day[0]=new StoryDay.Clock(copy,cast,"",timeline).at(n),
+                ()->ready[0]=true,()->fail("clock failed"));
+        waitFor(()->ready[0]);
+        assertEquals("第"+((n+999)/1000+1)+"天",day[0]);
+        return day[0].hashCode();
+    }
+
+    private JSONObject soloLine(int i) throws Exception {
+        JSONObject row=line(i,false);
+        row.remove("audience");
+        row.remove("speakerId");
+        if ((i&1)!=0) row.put("name","青禾");
+        return row;
+    }
+
+    private long soloTurn(PagedChat log) throws Exception {
+        boolean[] done={false};
+        int end=log.size();
+        JSONObject base=new JSONObject();
+        log.prepareTurn(null,"",timeline,false,24,true,true,copy->{
+            PlotTrail.scan(copy,end,null,"",timeline);
+            RoleState.evaluate(base,copy,"青禾",false,false);
+        },()->done[0]=true,()->fail("solo failed"));
+        waitFor(()->done[0]);
+        assertNotNull(log.events);
+        assertNotNull(log.window.recap);
+        return RoleState.evaluate(base,log,"青禾",false,false).snapshot().toString().hashCode()
+                +new StoryDay.Clock(log,null,"",timeline).at(end).hashCode()+log.window.recap.hashCode();
+    }
+
+    private void solo() throws Exception {
+        store=new ChatStore(host,prefs,"history_",(id,raw,job)->fail());
+        JSONArray lines=new JSONArray();
+        for (int i=0;i<n;i++) lines.put(soloLine(i));
+        prefs.edit().putString("history_solo",store.stage(lines,i->{})).commit();
+        lines=null;
+        time("soloCold",i->soloTurn(open("solo")));
+        PagedChat log=open("solo");
+        soloTurn(log);
+        time("soloAppendAndSave",i->{
+            log.add(soloLine(log.size()));
+            log.add(soloLine(log.size()));
+            store.save("solo",log,true);
+            return soloTurn(log);
+        });
+        time("soloFavorite",i->{
+            JSONObject row=log.get(n-49);
+            row.put("favorite",!row.optBoolean("favorite"));
+            store.update("solo",log,row);
+            return soloTurn(log);
         });
     }
 
@@ -291,16 +381,18 @@ public final class Performance {
         prefs=host.getSharedPreferences("benchmark",0);
         store=new ChatStore(host,prefs,"log_",(id,raw,job)->fail("unexpected migration"));
         timeline.put(new JSONObject().put("dateFrom",0).put("剧情日期","第1天"));
-        if (part("turn") || part("io") || part("search")) {
+        if (part("turn") || part("io") || part("search") || part("transfer")) {
             install("warm",2000,false);
             turn(open("warm"),cast,"",true);
-            if (part("turn") || part("io")) install("dense",n,false);
+            if (part("turn") || part("io") || part("transfer")) install("dense",n,false);
             if (part("turn") || part("search")) install("sparse",n,true);
         }
         if (part("io")) io();
         if (part("turn")) turns();
         if (part("search")) searches();
         if (part("journal")) journal();
+        if (part("transfer")) transfers();
+        if (part("solo")) solo();
         System.out.println("checksum="+sum);
     }
 }
