@@ -206,6 +206,10 @@ public final class ServicePanel {
     }
 
     private void finish(int stamp,String label,List<String> choices) {
+        // Fold IDs once on the requesting worker. Keep display and selection
+        // tied to the original case-sensitive ID from the provider.
+        String[] folded=new String[choices==null ? 0 : choices.size()];
+        for (int i=0;i<folded.length;i++) folded[i]=choices.get(i).toLowerCase(Locale.ROOT);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{
             if (stamp!=revision || !status.isAttachedToWindow()) return;
             active=null;
@@ -219,7 +223,8 @@ public final class ServicePanel {
             search.setHint("搜索模型 ID");
             group.addView(search);
             ListView list=new ListView(box.getContext());
-            ArrayAdapter<String> adapter=new ArrayAdapter<>(box.getContext(),android.R.layout.simple_list_item_1,new ArrayList<>(choices));
+            List<String> visible=new ArrayList<>(choices);
+            ArrayAdapter<String> adapter=new ArrayAdapter<>(box.getContext(),android.R.layout.simple_list_item_1,visible);
             list.setAdapter(adapter);
             group.addView(list,new LinearLayout.LayoutParams(-1,theme.dp(310)));
             search.addTextChangedListener(new TextWatcher(){
@@ -227,9 +232,10 @@ public final class ServicePanel {
                 public void onTextChanged(CharSequence s,int start,int before,int count) {}
                 public void afterTextChanged(Editable s) {
                     String query=s.toString().trim().toLowerCase(Locale.ROOT);
-                    adapter.setNotifyOnChange(false);
-                    adapter.clear();
-                    for (String name:choices) if (name.toLowerCase(Locale.ROOT).contains(query)) adapter.add(name);
+                    visible.clear();
+                    if (query.isEmpty()) visible.addAll(choices);
+                    else for (int i=0;i<folded.length;i++)
+                        if (folded[i].contains(query)) visible.add(choices.get(i));
                     adapter.notifyDataSetChanged();
                 }
             });
@@ -238,6 +244,7 @@ public final class ServicePanel {
             });
             picker=dialogs.create().setTitle("选择模型 · "+choices.size()).setView(group)
                     .setNegativeButton("取消",null).show();
+            picker.setOnDismissListener(closed->{ if (picker==closed) picker=null; });
         });
     }
 }

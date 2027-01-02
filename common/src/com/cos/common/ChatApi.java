@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.regex.Pattern;
 
 public final class ChatApi {
     private ChatApi() {}
@@ -134,6 +135,7 @@ public final class ChatApi {
     }
 
     public static final class Request {
+        private static final Pattern INVALID_ID=Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
         private final StringBuilder streamed = new StringBuilder();
         public String partial() { return streamed.toString(); }
 
@@ -188,8 +190,10 @@ public final class ChatApi {
 
         public List<String> models() throws Exception {
             SortedSet<String> ids=new TreeSet<>();
+            Set<String> cursors=new HashSet<>();
             String cursor="";
             for (int page=0;page<10;page++) {
+                checkCancelled();
                 HttpURLConnection conn=open(true,cursor);
                 try {
                     conn.setRequestMethod("GET");
@@ -202,27 +206,30 @@ public final class ChatApi {
                     try (InputStreamReader in=new InputStreamReader(conn.getInputStream(),StandardCharsets.UTF_8)) {
                         char[] buf=new char[4096];
                         for (int n;(n=in.read(buf))!=-1;) {
+                            checkCancelled();
                             if (json.length()+n>4194304) throw new IOException("模型列表过大，请手动输入模型");
                             json.append(buf,0,n);
                         }
                     }
-                    JSONObject list=new JSONObject(json.toString());
+                    JSONObject list=parseObject(json);
                     JSONArray data=list.optJSONArray("data");
                     if (data==null) throw new IOException("模型列表格式不兼容，请手动输入模型");
                     for (int i=0;i<data.length();i++) {
+                        if ((i&255)==0) checkCancelled();
                         JSONObject row=data.optJSONObject(i);
                         String id=row==null?"":string(row,"id").trim();
-                        if (!id.isEmpty() && id.length()<=256 && !id.matches(".*[\\p{Cntrl}\\p{Cf}].*")
-                                && id.indexOf('\n')<0 && id.indexOf('\r')<0 && !id.equals(key)) ids.add(id);
+                        if (!id.isEmpty() && id.length()<=256 && !id.equals(key)
+                                && !INVALID_ID.matcher(id).find()) ids.add(id);
                     }
                     String next=string(list,"last_id");
                     if (protocol!=ModelProtocol.ANTHROPIC || !list.optBoolean("has_more")
-                            || next.isEmpty() || next.equals(cursor) || next.length()>256) break;
+                            || next.isEmpty() || next.length()>256 || !cursors.add(next)) break;
                     cursor=next;
                 } catch (JSONException invalid) {
                     throw new IOException("模型列表格式不兼容，请手动输入模型");
                 } finally { close(conn); }
             }
+            checkCancelled();
             return new ArrayList<>(ids);
         }
 
@@ -302,7 +309,9 @@ public final class ChatApi {
                         json.append('\n').append(line);
                     }
                     checkCancelled();
-                    return protocol==ModelProtocol.OPENAI ? readMessage(json.toString()) : protocol.text(new JSONObject(json.toString()));
+                    JSONObject message=parseObject(json);
+                    checkCancelled();
+                    return protocol==ModelProtocol.OPENAI ? readMessage(message) : protocol.text(message);
                 } catch (JSONException invalid) {
                     throw new IOException("API 返回格式无效");
                 }
@@ -342,24 +351,26 @@ public final class ChatApi {
         return choices == null ? null : choices.optJSONObject(0);
     }
 
-    private static String readMessage(String json) throws JSONException, IOException {
-        JSONObject result = choice(new JSONObject(json));
+    private static String readMessage(JSONObject json) throws IOException {
+        JSONObject result = choice(json);
         if (result != null) checkFinish(string(result, "finish_reason"));
         JSONObject message = result == null ? null : result.optJSONObject("message");
         return message == null ? "" : string(message, "content").trim();
     }
 
-    // A proxy may split one JSON object into many data lines, or omit
-    // blank lines between complete objects. Parse each completed object once.
-    private static final class EventData {
-        final StringBuilder buffer=new StringBuilder();
+    // org.json descends recursively. Check the nesting before parsing any
+    // large provider object, including non-streamed replies and model pages.
+    private static final int MAX_DEPTH=512;
+    private static JSONObject parseObject(StringBuilder text) throws JSONException {
+        if (text.length()>MAX_DEPTH) new JsonStructure().scan(text);
+        return new JSONObject(text.toString());
+    }
+
+    private static final class JsonStructure {
         int depth;
         char quote;
         boolean escaped;
-        boolean append(String fragment) throws IOException {
-            limit(buffer.length()+fragment.length()+(buffer.length()>0?1:0));
-            if (buffer.length()>0) { buffer.append('\n'); escaped=false; }
-            buffer.append(fragment);
+        void scan(CharSequence fragment) throws JSONException {
             for (int i=0;i<fragment.length();i++) {
                 char c=fragment.charAt(i);
                 if (quote!=0) {
@@ -369,9 +380,23 @@ public final class ChatApi {
                 } else if (c=='"' || c=='\'') quote=c;
                 else if (c=='{' || c=='[') depth++;
                 else if (c=='}' || c==']') depth--;
-                if (depth<0 || depth>512) throw new IOException("API 返回了无效的流式数据");
+                if (depth<0 || depth>MAX_DEPTH) throw new JSONException("invalid JSON nesting");
             }
-            return buffer.length()>0 && quote==0 && depth==0;
+        }
+    }
+
+    // A proxy may split one JSON object into many data lines, or omit
+    // blank lines between complete objects. Parse each completed object once.
+    private static final class EventData {
+        final StringBuilder buffer=new StringBuilder();
+        final JsonStructure shape=new JsonStructure();
+        boolean append(String fragment) throws IOException {
+            limit(buffer.length()+fragment.length()+(buffer.length()>0?1:0));
+            if (buffer.length()>0) { buffer.append('\n'); shape.escaped=false; }
+            buffer.append(fragment);
+            try { shape.scan(fragment); }
+            catch (JSONException invalid) { throw new IOException("API 返回了无效的流式数据"); }
+            return buffer.length()>0 && shape.quote==0 && shape.depth==0;
         }
     }
 

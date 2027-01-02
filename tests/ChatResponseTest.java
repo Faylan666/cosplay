@@ -78,6 +78,12 @@ public class ChatResponseTest {
         reject("data: {\"choices\":[\n\n",200,true,"无效");
         reject("data: {\"choices\":\"secret\"}\ndata: {]",200,true,"API");
         reject("data: "+"[".repeat(513)+"\n",200,true,"无效");
+        String nested="{\"choices\":"+"[".repeat(1600)+"0"+"]".repeat(1600)+"}";
+        reject(nested,200,false,"格式无效");
+        reject(nested,200,true,"格式无效");
+        String brackets="[{\\\"".repeat(2000);
+        String quoted="{\"choices\":[{\"message\":{\"content\":"+JSONObject.quote(brackets)+"}}]}";
+        if (!brackets.equals(execute(quoted,200,false))) throw new AssertionError("literal brackets");
         reject("x".repeat(8*1024*1024+1),200,false,"过大");
     }
 
