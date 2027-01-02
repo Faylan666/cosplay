@@ -113,7 +113,10 @@ public final class ChatSearch {
             notifyDataSetChanged();
         }
         @Override public int getCount() { return hits.size(); }
-        @Override public Hit getItem(int position) { return hits.get(position); }
+        @Override public Hit getItem(int position) {
+            // A tap from the last layout can arrive after a query clears it.
+            return position<0 || position>=hits.size() ? null : hits.get(position);
+        }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position,View recycled,ViewGroup parent) {
             TextView cell=recycled==null ? new TextView(parent.getContext()) : (TextView)recycled;

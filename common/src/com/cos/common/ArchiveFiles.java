@@ -84,7 +84,9 @@ public final class ArchiveFiles {
             @Override public void close() throws IOException { flush(); }
         };
         OutputStream encoded = gzip ? new GZIPOutputStream(sink,32768) : sink;
-        try (Writer writer = new OutputStreamWriter(new OutputStream() {
+        // Convert punctuation and adjacent small rows in one UTF-8 batch.
+        // Keep the limit on encoded bytes, before compression.
+        try (Writer writer = new BufferedWriter(new OutputStreamWriter(new OutputStream() {
             int remaining = LIMIT;
             @Override public void write(int b) throws IOException {
                 if (--remaining < 0) throw tooLarge();
@@ -95,7 +97,7 @@ public final class ArchiveFiles {
                 encoded.write(b, off, len);
             }
             @Override public void close() throws IOException { encoded.close(); }
-        }, StandardCharsets.UTF_8)) {
+        }, StandardCharsets.UTF_8),32768)) {
             writer.write('{');
             Iterator<String> keys = data.keys();
             while (keys.hasNext()) {

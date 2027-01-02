@@ -240,6 +240,12 @@ public final class Performance {
         String[] first={"蓝","鲸","航","票","船","收","今","线"};
         time("chineseFresh",i->s.query(phrases[i%phrases.length],1));
         time("chineseSingle",i->s.query(first[i%first.length],1));
+        if (Boolean.getBoolean("cos.bench.frequent")) {
+            int common=0;
+            for (int i=1;i<n;i+=2) if (i%407!=1 && i%103!=0) common++;
+            final int expected=common;
+            time("chineseFrequent",i->s.query(i%2==0?"站台":"旅客",expected));
+        }
         time("favorites",i->{
             s.input.setText("");
             s.favorite.setChecked(true);

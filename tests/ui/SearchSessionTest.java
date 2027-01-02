@@ -81,6 +81,7 @@ public class SearchSessionTest {
     @Test public void speakerSelectionAfterLazyOpenUsesCurrentNameAndIntersectsFavorites() throws Exception {
         open((first,last)->new JSONArray(data.subList(first,last)));
         input.setText("不会命中");
+        assertNull(results.getAdapter().getItem(0));
         input.setText("候车室片段 3");
         await(()->results.getCount()==111);
         Button select=find(root,Button.class);

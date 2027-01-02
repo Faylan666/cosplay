@@ -154,7 +154,11 @@ final class SearchIndex {
 
     Matches find(PagedChat rows,String keyword,String name,boolean favorites,Set<String> names,int revision) {
         Matches hits=new Matches(keyword.length());
-        Matcher matcher=keyword.isEmpty() ? null : Pattern.compile(keyword,
+        // Han-only literals have no case folds. The String operation returns
+        // the same UTF-16 offset and avoids a regex call for every candidate.
+        boolean literal=true;
+        for (int i=0;i<keyword.length();i++) if (!Terms.han(keyword.charAt(i))) { literal=false; break; }
+        Matcher matcher=literal ? null : Pattern.compile(keyword,
                 Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher("");
         for (int end=rows.size();end>0;) {
             if (Thread.currentThread().isInterrupted() || revision()!=revision) return hits;
@@ -174,8 +178,8 @@ final class SearchIndex {
                     while (bits!=0) {
                         int bit=63-Long.numberOfLeadingZeros(bits);
                         int i=first+bit;
-                        if (matcher==null) hits.add(i,0,0);
-                        else match(hits,matcher,ChatApi.string(rows.get(i),"content"),i);
+                        if (keyword.isEmpty()) hits.add(i,0,0);
+                        else match(hits,matcher,keyword,ChatApi.string(rows.get(i),"content"),i);
                         bits^=1L<<bit;
                     }
                 }
@@ -186,8 +190,7 @@ final class SearchIndex {
                     ChatSearch.Row row=row(rows,i);
                     building.add(row.body,row.speaker,row.favorite,i-first);
                     if (favorites && !row.favorite || name!=null && !name.equals(row.speaker)) continue;
-                    if (matcher==null) hits.add(i,0,0);
-                    else match(hits,matcher,row.body,i);
+                    match(hits,matcher,keyword,row.body,i);
                 }
                 if (names!=null) names.addAll(building.speakers.keySet());
                 if (end-first==PagedChat.PAGE) complete(page,building,revision);
@@ -198,7 +201,12 @@ final class SearchIndex {
         return hits;
     }
 
-    private static void match(Matches hits,Matcher pattern,String text,int index) {
-        if (pattern.reset(text).find()) hits.add(index,pattern.start(),pattern.end()-pattern.start());
+    private static void match(Matches hits,Matcher pattern,String keyword,String text,int index) {
+        if (pattern==null) {
+            int offset=text.indexOf(keyword);
+            if (offset>=0) hits.add(index,offset,keyword.length());
+        } else if (pattern.reset(text).find()) {
+            hits.add(index,pattern.start(),pattern.end()-pattern.start());
+        }
     }
 }
