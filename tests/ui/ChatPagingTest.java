@@ -89,9 +89,11 @@ public class ChatPagingTest {
         assertTrue(root.findViewWithTag(messages.get(1999)).getGlobalVisibleRect(new Rect()));
         scroll.scrollTo(0, 0);
         int top = y(root, messages.get(1940));
+        View retained=root.findViewWithTag(messages.get(1942));
         find(root, TextView.class, "查看更早消息").performClick();
         draw(root);
         assertEquals(top, y(root, messages.get(1940)));
+        assertSame(retained,root.findViewWithTag(messages.get(1942)));
         assertNotNull(root.findViewWithTag(messages.get(1910)));
         assertNull(root.findViewWithTag(messages.get(1999)));
         scroll.scrollTo(0, box.getHeight());
@@ -99,6 +101,7 @@ public class ChatPagingTest {
         find(root, TextView.class, "查看后续消息").performClick();
         draw(root);
         assertEquals(bottom, y(root, messages.get(1969)));
+        assertSame(retained,root.findViewWithTag(messages.get(1942)));
         find(root, TextView.class, "回到最新").performClick();
         draw(root);
         assertTrue(root.findViewWithTag(messages.get(1999)).getGlobalVisibleRect(new Rect()));

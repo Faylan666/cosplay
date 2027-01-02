@@ -99,16 +99,36 @@ public final class ChatNavigator {
         return !atEnd || messages.size() - first + extra > PAGE + PAGE / 2;
     }
 
-    private void showPage(int requested) {
+    // A half-page move keeps up to 30 existing bubbles. Only the synchronous
+    // redraw may reattach them, and only for the identical bound message.
+    private final java.util.Map<JSONObject,View> overlap=new java.util.IdentityHashMap<>();
+
+    public boolean reattach(JSONObject message) {
+        View view=overlap.remove(message);
+        if (view==null || view.getParent()!=null) return false;
+        container.addView(view);
+        return true;
+    }
+
+    private void showPage(int requested) { showPage(requested,false); }
+
+    private void showPage(int requested,boolean paging) {
         clearHighlight();
         first = Math.max(0, Math.min(requested, messages.size() - PAGE));
         int end = Math.min(messages.size(), first + PAGE);
         atEnd = end == messages.size();
         if (messages instanceof PagedChat) ((PagedChat)messages).bindWindow(first, end);
-        container.removeAllViews();
-        if (first > 0) pageLink("查看更早消息", first, -PAGE / 2);
-        render.draw(first, end);
-        if (!atEnd) pageLink("查看后续消息", end - 1, PAGE / 2);
+        if (paging) for (int i=0;i<container.getChildCount();i++) {
+            View root=container.getChildAt(i);
+            JSONObject bound=boundMessage(root);
+            if (bound!=null) overlap.put(bound,root);
+        }
+        try {
+            container.removeAllViews();
+            if (first > 0) pageLink("查看更早消息", first, -PAGE / 2);
+            render.draw(first,end);
+            if (!atEnd) pageLink("查看后续消息",end-1,PAGE/2);
+        } finally { overlap.clear(); }
     }
 
     private void pageLink(String label, int edge, int shift) {
@@ -125,7 +145,7 @@ public final class ChatNavigator {
             JSONObject anchor = messages.get(edge);
             View before = scroll.findViewWithTag(anchor);
             int offset = before == null ? 0 : top(before) - scroll.getScrollY();
-            showPage(first + shift);
+            showPage(first+shift,true);
             showActions();
             View after = scroll.findViewWithTag(anchor);
             if (after != null) beforeDraw(() -> {
@@ -179,12 +199,26 @@ public final class ChatNavigator {
     public void setRecord(ChatControls.Record record) { this.record=record; }
     public void setReview(ReplyReview review) { this.review = review; }
 
+    // The avatar frame is added after binding and can be on either side.
+    private static JSONObject boundMessage(View view) {
+        if (view instanceof TextView && view.getTag() instanceof JSONObject)
+            return (JSONObject)view.getTag();
+        if (view instanceof ViewGroup) {
+            ViewGroup parent=(ViewGroup)view;
+            for (int i=0;i<parent.getChildCount();i++) {
+                JSONObject message=boundMessage(parent.getChildAt(i));
+                if (message!=null) return message;
+            }
+        }
+        return null;
+    }
+
     public void bind(View row, JSONObject message, Runnable branch, ChatControls.Edit edit) {
         while (row instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) row;
-            row = group.getChildAt(group.getChildCount() - 1);
+            ViewGroup group=(ViewGroup)row;
+            row=group.getChildAt(group.getChildCount()-1);
         }
-        TextView body = (TextView) row;
+        TextView body=(TextView)row;
         fold(body);
         body.setTag(message);
         marker(body, message);

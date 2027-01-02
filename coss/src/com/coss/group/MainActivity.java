@@ -1219,6 +1219,7 @@ public class MainActivity extends Activity {
         }
         java.util.Map<String,String> members=memberNames();
         for (JSONObject o : log.subList(from, end)) {
+            if (navigator.reattach(o)) continue;
             bubble(messageWho(o), SceneAccess.label(o,members),
                     o.optString("content", ""), true);
             bindMessage(o);
@@ -1712,7 +1713,7 @@ public class MainActivity extends Activity {
                          boolean streamPreview) {
         final TextView[] preview = {null};
         try {
-            String rawAnswer = flow.execute(text -> ui.post(() -> {
+            String rawAnswer = flow.execute(ChatFlow.previews(ui,text -> {
                 if (!streamPreview || !isCurrent(generation, aid)) return;
                 flow.checkpoint(false);
                 removeTyping();

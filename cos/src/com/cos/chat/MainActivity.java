@@ -567,6 +567,7 @@ public class MainActivity extends Activity {
             msgContainer.addView(tv);
         }
         for (JSONObject m : history.subList(from, end)) {
+            if (navigator.reattach(m)) continue;
             try {
                 String who = m.optString("who", "");
                 if (TextUtils.isEmpty(who)) {
@@ -1141,7 +1142,7 @@ public class MainActivity extends Activity {
                                   String sid) {
         final TextView[] preview = {null};
         try {
-            String answer = flow.execute(text -> ui.post(() -> {
+            String answer = flow.execute(ChatFlow.previews(ui,text -> {
                 if (!isCurrent(generation, sid)) return;
                 flow.checkpoint(false);
                 removeTyping();

@@ -82,6 +82,27 @@ public final class ChatFlow {
     private void stop() { if (current.valid()) cancel.run(); }
     private void send() { if (current.valid()) new Thread(worker).start(); }
 
+    // When drawing a bubble takes longer than the next stream interval, only
+    // queue its newest preview. Completion is still posted after the preview.
+    public static ChatApi.Progress previews(android.os.Handler ui,ChatApi.Progress draw) {
+        return new ChatApi.Progress() {
+            private String latest;
+            public synchronized void update(String text) {
+                boolean scheduled=latest!=null;
+                latest=text;
+                if (!scheduled && !ui.post(this::deliver)) latest=null;
+            }
+            private void deliver() {
+                String text;
+                synchronized (this) {
+                    text=latest;
+                    latest=null;
+                }
+                draw.update(text);
+            }
+        };
+    }
+
     public String execute(ChatApi.Progress progress) throws Exception {
         long start=System.nanoTime();
         try {
