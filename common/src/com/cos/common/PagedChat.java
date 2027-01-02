@@ -59,6 +59,14 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
         protected boolean removeEldestEntry(Map.Entry<String,EventMemory> e) { return size()>3; }
     };
     private final Deque<SceneAccess.Window> windows=new ArrayDeque<>();
+    interface PageVisit { void loaded(int first,int limit); }
+    private PageVisit visit;
+    void duringReplay(PageVisit visitor,ReadJob job) {
+        visit=visitor;
+        try { job.run(this); }
+        finally { visit=null; }
+    }
+
     private StoryDay.Clock warming;
     private int warmEnd;
 
@@ -91,14 +99,17 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
             clock.resume(delta);
             copy.warming = clock;
             copy.warmEnd = end;
-            relationships.run(copy);
+            if (remember && (previous==null || !previous.completeAt(end)))
+                built[0]=EventMemory.duringReplay(copy,end,audience,direct,timeline,previous,relationships);
+            else {
+                relationships.run(copy);
+                if (remember) built[0]=previous;
+            }
             copy.warming = null;
             clock.at(end);
             boolean same=earlier!=null && earlier.end==end && earlier.limit==limit;
             if (audience!=null) recent.rows=same ? earlier.rows
                     : SceneAccess.extend(copy,audience,direct,end,limit,earlier);
-            if (remember) built[0]=previous!=null && previous.completeAt(end) ? previous
-                    : EventMemory.scan(copy,end,audience,direct,timeline,previous);
             if (recall && same && earlier.recap!=null && recent.memoryScope.equals(earlier.memoryScope)
                     && (!remember || previous==built[0])) recent.recap=earlier.recap;
             else if (recall) recent.recap = audience == null ? EventMemory.recap(copy, end, historyWindow, built[0])
@@ -223,6 +234,7 @@ public final class PagedChat extends AbstractList<JSONObject> implements RandomA
                 if (warming != null && warming.cursor().end >= first
                         && warming.cursor().end < Math.min(warmEnd, first + page.length()))
                     warming.row(Math.min(warmEnd, first + page.length()) - 1);
+                if (visit!=null) visit.loaded(first,first+page.length());
             } catch (JSONException | RuntimeException invalid) {
                 broken = true;
                 if (unavailable == null) throw new IllegalStateException("聊天读取失败", invalid);

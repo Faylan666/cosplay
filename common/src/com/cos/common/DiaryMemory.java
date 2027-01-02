@@ -23,12 +23,14 @@ public final class DiaryMemory {
         private List<T> entries;
 
         public List<T> read(android.content.SharedPreferences prefs,String id,Decoder<T> decoder) {
-            String text=prefs.getString("diary_"+id,"");
-            if (id.equals(archive) && text.equals(raw)) return entries;
+            String text;
+            try { text=prefs.getString("diary_"+id,""); }
+            catch (ClassCastException invalid) { text=""; }
+            if (text!=null && text.equals(raw) && id.equals(archive)) return entries;
             entries=null;
             raw=archive=null;
             List<T> list=new ArrayList<>();
-            if (text.isEmpty()) return list;
+            if (text==null || text.isEmpty()) return list;
             try {
                 org.json.JSONArray data=new org.json.JSONArray(text);
                 for (int i=0;i<data.length();i++) {

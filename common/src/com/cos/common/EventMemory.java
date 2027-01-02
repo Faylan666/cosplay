@@ -85,13 +85,12 @@ public final class EventMemory {
     }
 
     private EventMemory(List<JSONObject> rows, int end, List<String> viewers, String direct,
-                        JSONArray timeline, EventMemory prior) {
+                        JSONArray timeline, EventMemory prior,PagedChat.ReadJob relationships) {
         this.scope = scope(viewers, direct, timeline);
         this.end = end;
         StoryDay.Clock clock = new StoryDay.Clock(rows, viewers, direct, timeline);
         boolean resume = prior != null && scope.equals(prior.scope) && prior.end <= end;
         int start = resume ? prior.end : 0;
-        int count = resume ? prior.visibleCount : 0;
         if (resume) {
             entries.addAll(prior.entries);
             latest.putAll(prior.latest);
@@ -99,52 +98,71 @@ public final class EventMemory {
         }
         // Do not advance a clock shared with the UI or inherit dates from another audience.
         clock.resume(resume ? prior.checkpoint.checkpoint() : new StoryDay.Cursor());
-        EventMemory backup=resume ? prior.fallback : null;
-        int checkpointAt=end-2*PagedChat.PAGE;
-        if (checkpointAt>0 && checkpointAt<start && (backup==null || backup.end<checkpointAt-PagedChat.PAGE))
-            backup=new EventMemory(prior,start,count,clock.cursor());
-        for (int i = start; i < end; i++) {
-            if (i==checkpointAt && i>0) backup=new EventMemory(this,i,count,clock.cursor());
-            if (viewers!=null && PagedChat.hidden(rows,i,direct)) {
-                int stop=Math.min(end,i+PagedChat.PAGE-i%PagedChat.PAGE);
-                if (i<checkpointAt) stop=Math.min(stop,checkpointAt);
-                clock.row(stop-1); // manual timeline entries still apply
-                i=stop-1;
-                continue;
+        // A cold relationship replay may already be reading the whole archive.
+        // Consume only contiguous pages. Random lookups, a skipped prefix or a
+        // disabled relationship model fall back to the ordinary reader below.
+        class Scan implements PagedChat.PageVisit {
+            int next=start, count=resume ? prior.visibleCount : 0;
+            final int checkpointAt=end-2*PagedChat.PAGE;
+            EventMemory backup=resume ? prior.fallback : null;
+
+            public void loaded(int first,int limit) {
+                if (next>=first && next<limit) through(Math.min(end,limit));
             }
-            JSONObject row = rows.get(i);
-            String day = clock.row(i);
-            if (viewers != null && !SceneAccess.visible(row, viewers, direct)) continue;
-            // Only visible turns can separate a proposal from its correction.
-            // Keep the raw index separately for trace links and source edits.
-            int position=count++;
-            String raw = StoryBook.player(row);
-            if (raw.isEmpty() || raw.length() > 4096) continue;
-            String type = classify(raw);
-            Event plan = latest.get("约定");
-            boolean followup = type.isEmpty() && plan != null && position - plan.position <= 3
-                    && plan.channel.equals(SceneAccess.channel(row)) && raw.length() <= 120
-                    && REVISION.matcher(raw).find() && !UNCERTAIN.matcher(raw).find()
-                    && !MemoryRules.sensitive(raw) && raw.matches(".*(?:改到|改在|改为|改成|取消).*(?:门|站|点|日|号|见|约定).*");
-            if (followup) type = "约定";
-            if (type.isEmpty()) continue;
-            Event event = new Event(i, position, type, DiaryMemory.excerpt(raw, 220), day, row);
-            if (!event.omitted) {
-                Event old = latest.get(type);
-                if (old != null && (followup || replaces(old, event))) superseded.put(old.at, i);
-                latest.put(type, event);
+
+            void through(int limit) {
+                while (next<limit) {
+                    int i=next++;
+                    if (i==checkpointAt && i>0) backup=new EventMemory(EventMemory.this,i,count,clock.cursor());
+                    if (viewers!=null && PagedChat.hidden(rows,i,direct)) {
+                        next=Math.min(limit,i+PagedChat.PAGE-i%PagedChat.PAGE);
+                        if (i<checkpointAt) next=Math.min(next,checkpointAt);
+                        clock.row(next-1);
+                        continue;
+                    }
+                    JSONObject row=rows.get(i);
+                    String day=clock.row(i);
+                    if (viewers!=null && !SceneAccess.visible(row,viewers,direct)) continue;
+                    // Only visible turns can separate a proposal from its correction.
+                    accept(row,day,i,count++);
+                }
             }
-            entries.add(event);
-            if (entries.size() >= CAP + 128) compact();
         }
-        if (entries.size() > CAP) compact();
-        visibleCount=count;
-        fallback=backup;
+        Scan scan=new Scan();
+        if (scan.checkpointAt>0 && scan.checkpointAt<start
+                && (scan.backup==null || scan.backup.end<scan.checkpointAt-PagedChat.PAGE))
+            scan.backup=new EventMemory(prior,start,scan.count,clock.cursor());
+        if (relationships!=null) ((PagedChat)rows).duringReplay(scan,relationships);
+        scan.through(end);
+        if (entries.size()>CAP) compact();
+        visibleCount=scan.count;
+        fallback=scan.backup;
         checkpoint = clock.cursor().checkpoint();
         JSONObject last = end == 0 ? null : rows.get(end-1);
         String query = last != null && (viewers == null || SceneAccess.visible(last,viewers,direct))
                 ? StoryBook.player(last) : "";
         prepared = prompt(query);
+    }
+
+    private void accept(JSONObject row,String day,int i,int position) {
+        String raw = StoryBook.player(row);
+        if (raw.isEmpty() || raw.length() > 4096) return;
+        String type = classify(raw);
+        Event plan = latest.get("约定");
+        boolean followup = type.isEmpty() && plan != null && position - plan.position <= 3
+                && plan.channel.equals(SceneAccess.channel(row)) && raw.length() <= 120
+                && REVISION.matcher(raw).find() && !UNCERTAIN.matcher(raw).find()
+                && !MemoryRules.sensitive(raw) && raw.matches(".*(?:改到|改在|改为|改成|取消).*(?:门|站|点|日|号|见|约定).*");
+        if (followup) type = "约定";
+        if (type.isEmpty()) return;
+        Event event = new Event(i, position, type, DiaryMemory.excerpt(raw, 220), day, row);
+        if (!event.omitted) {
+            Event old = latest.get(type);
+            if (old != null && (followup || replaces(old, event))) superseded.put(old.at, i);
+            latest.put(type, event);
+        }
+        entries.add(event);
+        if (entries.size() >= CAP + 128) compact();
     }
 
     private static boolean replaces(Event old, Event now) {
@@ -178,7 +196,12 @@ public final class EventMemory {
 
     static EventMemory scan(List<JSONObject> rows, int end, List<String> viewers, String direct,
                             JSONArray timeline, EventMemory prior) {
-        return new EventMemory(rows, end, viewers, direct, timeline, prior==null ? null : prior.before(end));
+        return new EventMemory(rows,end,viewers,direct,timeline,prior==null ? null : prior.before(end),null);
+    }
+
+    static EventMemory duringReplay(PagedChat rows,int end,List<String> viewers,String direct,JSONArray timeline,
+                                    EventMemory prior,PagedChat.ReadJob job) {
+        return new EventMemory(rows,end,viewers,direct,timeline,prior==null ? null : prior.before(end),job);
     }
 
     boolean active(Event e) { return !e.omitted && !superseded.containsKey(e.at); }

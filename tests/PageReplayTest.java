@@ -78,6 +78,38 @@ public final class PageReplayTest {
         return result.toString();
     }
 
+    private static void sharedReads(List<JSONObject> rows) throws Exception {
+        JSONArray dates=new JSONArray().put(new JSONObject().put("dateFrom",135).put("剧情日期","第8天"))
+                .put(new JSONObject().put("dateFrom",260).put("剧情日期","第17天"));
+        int end=rows.size();
+        for (String target:new String[]{"","a","b"}) {
+            List<String> viewers=target.isEmpty()?IDS:Collections.singletonList(target);
+            String expected=events(EventMemory.scan(rows,end,viewers,target,dates,null));
+            for (int mode=0;mode<4;mode++) {
+                PagedChat reader=paged(rows);
+                int order=mode;
+                EventMemory memory=EventMemory.duringReplay(reader,end,viewers,target,dates,null,copy->{
+                    if (order==0) for (int i=0;i<end;i++) copy.get(i);
+                    if (order==1) for (int i=end-1;i>=0;i-=60) copy.get(i);
+                    if (order==2) { copy.get(0); copy.get(301); copy.get(61); }
+                    // The last case deliberately reads nothing.
+                });
+                same(events(memory),expected,"event cursor replay "+mode+" "+target);
+                if (mode==0 && reader.pagesRead()>1+(end+59)/60)
+                    throw new AssertionError("sequential replay read the archive twice");
+                // A second call may start halfway through a page or have an
+                // already preloaded first page. Neither can skip a correction.
+                PagedChat alternate=paged(rows);
+                int mid=end-168;
+                EventMemory prefix=EventMemory.scan(alternate,mid,viewers,target,dates,null);
+                EventMemory resumed=EventMemory.duringReplay(alternate,end,viewers,target,dates,prefix,copy->{
+                    for (int i=mid;i<end;i++) copy.get(i);
+                });
+                same(events(resumed),expected,"resumed events "+target);
+            }
+        }
+    }
+
     private static void edits(List<JSONObject> rows) throws Exception {
         PagedChat log=paged(rows);
         int end=log.size();
@@ -138,6 +170,7 @@ public final class PageReplayTest {
             log.add(e); rows.add(e);
         }
         replay(log,rows,bases,"");
+        sharedReads(rows);
         edits(rows);
         System.out.println("PASS paged audience, role replay, diary and suffix invalidation");
     }

@@ -68,26 +68,41 @@ public final class ChatStore {
 
         // Only reuse a count for the same open database with no intervening
         // writes. Also detect direct SQLite edits on this or another connection.
-        synchronized int count(String token) {
+        int count(String token) {
             SQLiteDatabase db=getReadableDatabase();
-            long version=writes.get();
-            long local=DatabaseUtils.longForQuery(db,"SELECT total_changes()",null);
-            long other=DatabaseUtils.longForQuery(db,"PRAGMA data_version",null);
-            if (db!=connection || local!=localWrites || other!=externalWrites || version!=revision) {
-                counts.clear();
-                localWrites=local;
-                externalWrites=other;
-                revision=version;
-                connection=db;
+            long version=writes.get(), local, other;
+            try {
+                local=DatabaseUtils.longForQuery(db,"SELECT total_changes()",null);
+                other=DatabaseUtils.longForQuery(db,"PRAGMA data_version",null);
+            } catch (android.database.sqlite.SQLiteException unsupported) {
+                return countRows(db,token);
             }
-            Integer count=counts.get(token);
-            if (count==null) {
-                count=(int)DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM lines WHERE chat=? AND part=0",
-                        new String[]{token});
-                if (counts.size()>=128) counts.clear();
-                counts.put(token,count);
+            // Never hold the helper monitor while waiting for a connection.
+            // Another thread may need the helper to finish a write transaction.
+            synchronized (counts) {
+                if (db!=connection || local!=localWrites || other!=externalWrites || version!=revision) {
+                    counts.clear();
+                    localWrites=local;
+                    externalWrites=other;
+                    revision=version;
+                    connection=db;
+                }
+                Integer count=counts.get(token);
+                if (count!=null) return count;
             }
-            return count;
+            int size=countRows(db,token);
+            synchronized (counts) {
+                if (db==connection && local==localWrites && other==externalWrites && version==revision) {
+                    if (counts.size()>=128) counts.clear();
+                    counts.put(token,size);
+                }
+            }
+            return size;
+        }
+
+        private int countRows(SQLiteDatabase db,String token) {
+            return (int)DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM lines WHERE chat=? AND part=0",
+                    new String[]{token});
         }
 
         private volatile boolean hasHints;
