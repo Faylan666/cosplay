@@ -82,6 +82,27 @@ public final class ChatFlow {
     private void stop() { if (current.valid()) cancel.run(); }
     private void send() { if (current.valid()) new Thread(worker).start(); }
 
+    // When drawing a bubble takes longer than the next stream interval, only
+    // queue its newest preview. Completion is still posted after the preview.
+    public static ChatApi.Progress previews(android.os.Handler ui,ChatApi.Progress draw) {
+        return new ChatApi.Progress() {
+            private String latest;
+            public synchronized void update(String text) {
+                boolean scheduled=latest!=null;
+                latest=text;
+                if (!scheduled && !ui.post(this::deliver)) latest=null;
+            }
+            private void deliver() {
+                String text;
+                synchronized (this) {
+                    text=latest;
+                    latest=null;
+                }
+                draw.update(text);
+            }
+        };
+    }
+
     public String execute(ChatApi.Progress progress) throws Exception {
         long start=System.nanoTime();
         try {
@@ -130,8 +151,23 @@ public final class ChatFlow {
 
     static String merge(String prefix,String next) {
         if (prefix.isEmpty() || next.startsWith(prefix)) return next;
-        for (int n=Math.min(prefix.length(),next.length());n>=3;n--)
-            if (prefix.regionMatches(prefix.length()-n,next,0,n)) return prefix+next.substring(n);
-        return prefix+next;
+        int n=Math.min(prefix.length(),next.length());
+        if (n<3) return prefix+next;
+        // A continuation can repeat the end of a long reply. Reuse matched
+        // prefixes instead of comparing the same characters at every offset.
+        int[] failure=new int[n];
+        for (int i=1,matched=0;i<n;i++) {
+            char c=next.charAt(i);
+            while (matched>0 && next.charAt(matched)!=c) matched=failure[matched-1];
+            if (next.charAt(matched)==c) matched++;
+            failure[i]=matched;
+        }
+        int matched=0;
+        for (int i=prefix.length()-n;i<prefix.length();i++) {
+            char c=prefix.charAt(i);
+            while (matched>0 && next.charAt(matched)!=c) matched=failure[matched-1];
+            if (next.charAt(matched)==c) matched++;
+        }
+        return prefix+(matched<3 ? next : next.substring(matched));
     }
 }

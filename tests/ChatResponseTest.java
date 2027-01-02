@@ -64,8 +64,54 @@ public class ChatResponseTest {
         } finally { server.stop(0); }
     }
 
+
+    private static void splitEvents() throws Exception {
+        String text="雨停了 🌦 · {括号} [方括号] 和 \"嵌套引号\" 以及 \\";
+        StringBuilder event=new StringBuilder("\uFEFF: ping\r\ndata: {\r\ndata: \"choices\":[\r\n");
+        event.append("data: {\"delta\":{\"content\":").append(JSONObject.quote(text)).append("}}\r\n");
+        event.append("data: ], \"padding\":[\n");
+        for (int i=0;i<2400;i++) event.append("data: {\"empty\":true},\n");
+        event.append("data: {}]}\n");
+        // The proxy suppresses the blank separator before the next chunk.
+        event.append("data: {\"choices\":[{\"delta\":{\"content\":\"继续\"}}]}\ndata: [DONE]\n\n");
+        if (!(text+"继续").equals(execute(event.toString(),200,true))) throw new AssertionError("SSE boundaries");
+        reject("data: {\"choices\":[\n\n",200,true,"无效");
+        reject("data: {\"choices\":\"secret\"}\ndata: {]",200,true,"API");
+        reject("data: "+"[".repeat(513)+"\n",200,true,"无效");
+        String nested="{\"choices\":"+"[".repeat(1600)+"0"+"]".repeat(1600)+"}";
+        reject(nested,200,false,"格式无效");
+        reject(nested,200,true,"格式无效");
+        String brackets="[{\\\"".repeat(2000);
+        String quoted="{\"choices\":[{\"message\":{\"content\":"+JSONObject.quote(brackets)+"}}]}";
+        if (!brackets.equals(execute(quoted,200,false))) throw new AssertionError("literal brackets");
+        reject("x".repeat(8*1024*1024+1),200,false,"过大");
+    }
+
+    private static void cancelDuringDispatch() throws Exception {
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        String line="data: {\"choices\":[{\"delta\":{\"content\":\"开场\"},\"finish_reason\":\"stop\"}]}\n";
+        server.createContext("/chat/completions",call->{
+            call.getRequestBody().close();
+            byte[] data=line.getBytes(StandardCharsets.UTF_8);
+            call.sendResponseHeaders(200,data.length);
+            try (OutputStream out=call.getResponseBody()) { out.write(data); }
+        });
+        server.start();
+        try {
+            ChatApi.Request request=new ChatApi.Request("http://127.0.0.1:"+server.getAddress().getPort(),"");
+            try {
+                request.execute(new JSONObject(),s->request.cancel());
+                throw new AssertionError("cancelled in final progress callback");
+            } catch (IOException expected) {
+                if (!request.isCancelled()) throw expected;
+            }
+        } finally { server.stop(0); }
+    }
+
     public static void main(String[] args) throws Exception {
         interrupted();
+        splitEvents();
+        cancelDuringDispatch();
         String partial = "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":\"半篇日记\"}}]}";
         reject(partial, 200, false, "长度");
         reject("data: " + partial.replace("message", "delta") + "\n\ndata: [DONE]\n\n", 200, true, "长度");

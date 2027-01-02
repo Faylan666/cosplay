@@ -94,35 +94,35 @@ public final class StoryBar extends TextView implements SharedPreferences.OnShar
         fullLabel="";
         setText("正在读取剧情时间…");
         plots.setText("剧情簿");
-        StoryBook book=new StoryBook(prefs,id);
-        StoryDay.Clock clock=new StoryDay.Clock(rows,viewers,"",book.timeline);
+        JSONArray dates=StoryBook.dates(prefs,id);
+        StoryDay.Clock clock=new StoryDay.Clock(rows,viewers,"",dates);
         StoryDay.Cursor live=clock.cursor();
         String raw=PlotStore.raw(prefs,id);
         boolean cold=!raw.isEmpty() && PlotStore.enabled(prefs,id) && (rows.plots==null || !raw.equals(rows.plots.raw));
         if (!rows.paged() || (!cold && rows.size()-live.end<=PagedChat.PAGE)) {
-            show(clock.moment(rows.size()),book.current(),viewers);
+            show(clock.moment(rows.size()),StoryBook.current(dates),viewers);
             return;
         }
         // Render and cast updates can fire together. Only start the latest cold read.
         post(() -> {
-            if (ticket==request) warm(ticket,clock,book,viewers);
+            if (ticket==request) warm(ticket,clock,dates,viewers);
         });
     }
 
-    private void warm(int ticket, StoryDay.Clock clock, StoryBook book, List<String> viewers) {
+    private void warm(int ticket, StoryDay.Clock clock, JSONArray dates, List<String> viewers) {
         StoryDay.Cursor live=clock.cursor();
         StoryDay.Cursor delta=live.checkpoint();
         String id=archive;
         rows.prepare(copy -> {
             PlotStore.prepare(prefs,id,viewers!=null,copy);
-            StoryDay.Clock worker=new StoryDay.Clock(copy,viewers,"",book.timeline);
+            StoryDay.Clock worker=new StoryDay.Clock(copy,viewers,"",dates);
             worker.resume(delta);
             worker.moment(copy.size());
             if (copy.broken()) throw new IllegalStateException("聊天页读取失败");
         }, () -> {
             if (ticket!=request) return;
             live.publish(delta);
-            show(clock.moment(rows.size()),book.current(),viewers);
+            show(clock.moment(rows.size()),StoryBook.current(dates),viewers);
         }, () -> { if (ticket==request) setText("暂时无法读取剧情时间"); });
     }
 

@@ -92,7 +92,9 @@ public class ServicePanelTest {
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         CountDownLatch received=new CountDownLatch(1);
         server.createContext("/v1/models",e->{
-            byte[] data="{\"data\":[{\"id\":\"alpha\"},{\"id\":\"chat-BETA\"}]}".getBytes("UTF-8");
+            StringBuilder catalog=new StringBuilder("{\"data\":[{\"id\":\"alpha\"},{\"id\":\"chat-BETA\"}");
+            for (int i=0;i<2048;i++) catalog.append(",{\"id\":\"entry-").append(i).append("\"}");
+            byte[] data=catalog.append("]}").toString().getBytes("UTF-8");
             e.sendResponseHeaders(200,data.length);e.getResponseBody().write(data);e.close();received.countDown();
         });
         server.start();
@@ -108,8 +110,17 @@ public class ServicePanelTest {
             AlertDialog picker=ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(picker);
             View root=picker.getWindow().getDecorView();
-            find(root,EditText.class,null).setText("beta");
+            EditText filter=find(root,EditText.class,null);
             ListView list=find(root,ListView.class,null);
+            filter.setText("beta");
+            assertEquals("chat-BETA",list.getItemAtPosition(0));
+            filter.setText("不存在");
+            assertEquals(0,list.getCount());
+            filter.setText("");
+            assertEquals(2050,list.getCount());
+            filter.setText("ENTRY-2047");
+            assertEquals("entry-2047",list.getItemAtPosition(0));
+            filter.setText("  BeTa  ");
             assertEquals(1,list.getCount());
             list.performItemClick(null,0,0);
             assertEquals("chat-BETA",model.getText().toString());

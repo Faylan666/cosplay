@@ -203,7 +203,12 @@ final class PlotJournal {
             return "待兑现".equals(state) || record() && PLAN.equals(kind) && !closed();
         }
         boolean closed() {
-            return record() && Arrays.asList("已完成","已完结","已放弃","已兑现","已失约","已取消","已消耗","已推翻").contains(state);
+            if (!record()) return false;
+            switch (state) {
+                case "已完成": case "已完结": case "已放弃": case "已兑现":
+                case "已失约": case "已取消": case "已消耗": case "已推翻": return true;
+                default: return false;
+            }
         }
         // End points are exclusive. If the ending hour is unknown on the
         // relevant day, there is no evidence that this scene is still active.

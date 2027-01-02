@@ -567,6 +567,7 @@ public class MainActivity extends Activity {
             msgContainer.addView(tv);
         }
         for (JSONObject m : history.subList(from, end)) {
+            if (navigator.reattach(m)) continue;
             try {
                 String who = m.optString("who", "");
                 if (TextUtils.isEmpty(who)) {
@@ -960,7 +961,7 @@ public class MainActivity extends Activity {
             JSONObject base = relation(slotIndex);
             String name = slotName(slotIndex);
             setSending(true);
-            JSONArray dates=chatStore.story(sid).dateTimeline();
+            JSONArray dates=StoryBook.dates(prefs,sid);
             int cutoff=alternate?ReplyChoices.player(history)+1:history.size();
             ((PagedChat) history).prepareTurn(null, "", dates,
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
@@ -1141,7 +1142,7 @@ public class MainActivity extends Activity {
                                   String sid) {
         final TextView[] preview = {null};
         try {
-            String answer = flow.execute(text -> ui.post(() -> {
+            String answer = flow.execute(ChatFlow.previews(ui,text -> {
                 if (!isCurrent(generation, sid)) return;
                 flow.checkpoint(false);
                 removeTyping();
@@ -1237,7 +1238,7 @@ public class MainActivity extends Activity {
         if (count < Integer.MAX_VALUE) count++;
         prefs.edit().putInt(counter, count).apply();
         if (diaryRequest == null && (count >= every || (prefs.getBoolean("diaryOnDayChange",false)
-                && DiaryBatch.crossedDay(history,diaryAnchor(sid),null,chatStore.story(sid).dateTimeline()))))
+                && DiaryBatch.crossedDay(history,diaryAnchor(sid),null,StoryBook.dates(prefs,sid)))))
             startDiary(slotIndex,every);
     }
 
@@ -1250,7 +1251,7 @@ public class MainActivity extends Activity {
     }
 
     private List<DiaryBatch> diaryBatches(int slot, int total, int calls) throws Exception {
-        return DiaryBatch.plan(history, diaryAnchor(slotId(slot)), total, diarySpan(), slotName(slot), null, calls, chatStore.story(slotId(slot)).dateTimeline());
+        return DiaryBatch.plan(history, diaryAnchor(slotId(slot)), total, diarySpan(), slotName(slot), null, calls, StoryBook.dates(prefs,slotId(slot)));
     }
 
     private void startDiary(int slotIndex, int interval) {
@@ -1807,9 +1808,14 @@ public class MainActivity extends Activity {
 
     /** 把最近几篇日记整理成回忆块，塞进 system 提示词。 */
     private String buildMemoryBlock() { return buildMemoryBlock(activeSlot); }
+    private final DiaryMemory.Source<Diary> promptDiaries=new DiaryMemory.Source<>();
+
     private List<Diary> selectedMemory(int index) {
-        PlotDiary plot=new PlotDiary(prefs,slotId(index),history,null);
-        return DiaryMemory.select(readDiaries(slotId(index)),prefs.getInt("memoryCount",5),
+        int limit=prefs.getInt("memoryCount",5);
+        if (limit<=0) return new ArrayList<>();
+        String id=slotId(index);
+        PlotDiary plot=new PlotDiary(prefs,id,history,null);
+        return DiaryMemory.select(promptDiaries.read(prefs,id,Diary::from),limit,
                 d -> plot.recall(d.sources));
     }
 

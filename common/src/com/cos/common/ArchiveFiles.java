@@ -45,7 +45,7 @@ public final class ArchiveFiles {
         if (in == null) throw new IOException("无法打开存档");
         // Allow gzip headers and minor compression overhead on incompressible data.
         BufferedInputStream raw = new BufferedInputStream(bounded(in, LIMIT + 1024 * 1024));
-        InputStream decoded = header(raw) == 0x1f8b ? new GZIPInputStream(raw) : raw;
+        InputStream decoded = header(raw) == 0x1f8b ? new GZIPInputStream(raw,32768) : raw;
         BufferedInputStream content = new BufferedInputStream(bounded(decoded, LIMIT));
         int bom = header(content);
         Charset charset = (bom == 0xfeff || bom == 0xfffe) ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8;
@@ -74,15 +74,19 @@ public final class ArchiveFiles {
         write(out, data, gzip, progress, null);
     }
 
+    interface Messages { void write(Writer out,Progress progress) throws IOException; }
+
     static void write(OutputStream out, JSONObject data, boolean gzip, Progress progress,
-                      java.util.List<JSONObject> messages) throws IOException {
+                      Messages messages) throws IOException {
         if (out == null || data == null) throw new IOException("无法写入存档");
         OutputStream sink = new FilterOutputStream(out) {
             @Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); }
             @Override public void close() throws IOException { flush(); }
         };
-        OutputStream encoded = gzip ? new GZIPOutputStream(sink) : sink;
-        try (Writer writer = new OutputStreamWriter(new OutputStream() {
+        OutputStream encoded = gzip ? new GZIPOutputStream(sink,32768) : sink;
+        // Convert punctuation and adjacent small rows in one UTF-8 batch.
+        // Keep the limit on encoded bytes, before compression.
+        try (Writer writer = new BufferedWriter(new OutputStreamWriter(new OutputStream() {
             int remaining = LIMIT;
             @Override public void write(int b) throws IOException {
                 if (--remaining < 0) throw tooLarge();
@@ -93,7 +97,7 @@ public final class ArchiveFiles {
                 encoded.write(b, off, len);
             }
             @Override public void close() throws IOException { encoded.close(); }
-        }, StandardCharsets.UTF_8)) {
+        }, StandardCharsets.UTF_8),32768)) {
             writer.write('{');
             Iterator<String> keys = data.keys();
             while (keys.hasNext()) {
@@ -104,12 +108,11 @@ public final class ArchiveFiles {
                 if (value instanceof JSONArray) {
                     JSONArray array = (JSONArray) value;
                     writer.write('[');
-                    boolean paged = messages != null && "messages".equals(key);
-                    int length = paged ? messages.size() : array.length();
-                    for (int i = 0; i < length; i++) {
+                    if (messages != null && "messages".equals(key)) messages.write(writer,progress);
+                    else for (int i = 0; i < array.length(); i++) {
                         if ((i & 255) == 0 && "messages".equals(key)) progress.update(i);
                         if (i > 0) writer.write(',');
-                        writeValue(writer, paged ? messages.get(i) : array.opt(i));
+                        writeValue(writer, array.opt(i));
                     }
                     writer.write(']');
                 } else writeValue(writer, value);

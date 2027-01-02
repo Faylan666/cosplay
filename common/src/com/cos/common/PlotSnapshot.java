@@ -7,12 +7,15 @@ import static com.cos.common.PlotJournal.*;
 /**
  * The original line and its audience have to match every time a save is opened,
  * edited or truncated. A detached source also invalidates dependent retellings.
- * Cached by PagedChat across appends only. No role-dependent state lives here.
+ * Cached by PagedChat across appends only. The last reduction is scoped to
+ * the exact audience, channel, names, position and clock.
  */
 final class PlotSnapshot {
     final String raw;
     final PlotJournal journal;
     final String error;
+    volatile PlotView.Reduction reduction;
+    final int lastPosition;
     private final Set<String> detached=new HashSet<>();
 
     PlotSnapshot(String raw, boolean group, List<JSONObject> rows) {
@@ -30,13 +33,16 @@ final class PlotSnapshot {
         // Sort all references by page, so opening 1,000 links never reads the
         // same page 1,000 times. A chat can contain hundreds of thousands of rows.
         TreeMap<Integer,List<Entry>> evidence=new TreeMap<>();
+        int last=0;
         for (Entry e:journal.all()) {
+            last=Math.max(last,e.at);
             if (e.at>rows.size() || e.line>=e.at) detached.add(e.id);
             else if (e.line>=0) {
                 if (!evidence.containsKey(e.line)) evidence.put(e.line,new ArrayList<>());
                 evidence.get(e.line).add(e);
             }
         }
+        lastPosition=last;
         for (Map.Entry<Integer,List<Entry>> slot:evidence.entrySet()) {
             JSONObject row=rows.get(slot.getKey());
             for (Entry e:slot.getValue()) if (!e.matches(row)) detached.add(e.id);

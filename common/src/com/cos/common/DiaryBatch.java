@@ -41,8 +41,10 @@ public final class DiaryBatch {
     public static int pending(List<JSONObject> rows, int anchor, String uid) {
         Set<String> viewers = Collections.singleton(uid);
         int count = 0;
-        for (int i = DiarySource.start(anchor, rows.size()); i < rows.size(); i++)
+        for (int i = DiarySource.start(anchor, rows.size()); i < rows.size(); i++) {
+            if (uid!=null && PagedChat.hidden(rows,i,uid)) { i+=PagedChat.PAGE-i%PagedChat.PAGE-1; continue; }
             if (include(rows.get(i), viewers, uid)) count++;
+        }
         return count;
     }
 
@@ -52,6 +54,7 @@ public final class DiaryBatch {
         int last = -1;
         int start = DiarySource.start(anchor,rows.size());
         for (int i=rows.size()-1;i>=start;i--) {
+            if (uid!=null && PagedChat.hidden(rows,i,uid)) { i-=i%PagedChat.PAGE; continue; }
             JSONObject row = rows.get(i);
             if (!"user".equals(DiarySource.speakerRole(row)) || !include(row,viewers,uid)) continue;
             if (last<0) { last=i; continue; }
@@ -83,6 +86,7 @@ public final class DiaryBatch {
             String day = null;
             int turn = 0;
             for (int i = cursor; i < stop; i++) {
+                if (uid!=null && PagedChat.hidden(rows,i,uid)) { i+=PagedChat.PAGE-i%PagedChat.PAGE-1; continue; }
                 JSONObject row = rows.get(i);
                 if (rows instanceof PagedChat && ((PagedChat) rows).broken())
                     throw new JSONException("聊天页无法读取，未推进日记进度");

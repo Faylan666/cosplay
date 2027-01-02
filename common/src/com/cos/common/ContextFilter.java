@@ -8,8 +8,11 @@ public final class ContextFilter {
     private static final Pattern PUNCTUATION = Pattern.compile("[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\u2026\\.\\s\\u201c\\u201d\\u2018\\u2019\\u300c\\u300d\\u300e\\u300f\\u300a\\u300b\\u3010\\u3011\\-\\u2014]+");
     private static final Pattern QUOTES = Pattern.compile("[\\u201c\\u201d\\u2018\\u2019\\u300c\\u300d\\u300e\\u300f]+");
     private static final Pattern LEADING = Pattern.compile("^[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\s]+");
-    private static final Pattern TRAILING = Pattern.compile("[\\uff0c\\u3001\\uff1b\\uff1a\\s]+$");
-    private static final Pattern DECORATION = Pattern.compile("[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\u2026\\.\\s\\u201c\\u201d]");
+    // Anchor the start of the final run so long internal spacing is scanned once.
+    private static final Pattern TRAILING=Pattern.compile("(?<![\\uff0c\\u3001\\uff1b\\uff1a\\s])[\\uff0c\\u3001\\uff1b\\uff1a\\s]++$");
+    private static final Pattern DECORATION=Pattern.compile("[\\uff0c\\u3001\\u3002\\uff01\\uff1f\\uff1b\\uff1a\\u2026\\.\\s\\u201c\\u201d]*");
+    private static final Pattern SENTENCES=Pattern.compile("(?<=[\\u3002\\uff01\\uff1f\\uff1b\\n])");
+    private static final Pattern CLAUSES=Pattern.compile("(?<=[\\uff0c\\u3001])");
 
     private static final String[] TIC_PHRASES = {
             "这句话稳", "比之前的都重", "比之前的都轻", "比之前的都强",
@@ -70,13 +73,17 @@ public final class ContextFilter {
         // 原文本身没有实质文字（例如「……」这种语气停顿）→ 原样保留，不当口癖处理
         if (normalizeForTic(text).isEmpty()) return text;
         StringBuilder out = new StringBuilder();
-        for (String sentence : text.split("(?<=[\\u3002\\uff01\\uff1f\\uff1b\\n])")) {
+        for (String sentence : SENTENCES.split(text)) {
             String trimmed = sentence.trim();
             if (trimmed.isEmpty()) continue;
             // 整句命中：直接丢掉
             if (isTicClause(trimmed)) continue;
+            if (trimmed.indexOf('，')<0 && trimmed.indexOf('、')<0) {
+                out.append(cleanupResidual(trimmed));
+                continue;
+            }
             StringBuilder keep = new StringBuilder();
-            for (String clause : trimmed.split("(?<=[\\uff0c\\u3001])")) {
+            for (String clause : CLAUSES.split(trimmed)) {
                 if (isTicClause(clause)) continue;
                 keep.append(clause);
             }
@@ -95,7 +102,7 @@ public final class ContextFilter {
         r = TRAILING.matcher(r).replaceAll("");
         r = r.trim();
         // 只剩标点/引号的内容等于没内容
-        if (DECORATION.matcher(r).replaceAll("").isEmpty()) return "";
+        if (DECORATION.matcher(r).matches()) return "";
         return r;
     }
 

@@ -825,14 +825,16 @@ public class MainActivity extends Activity {
 
     // ---- 日记（记忆） ----
 
+    private final DiaryMemory.Source<Diary> promptDiaries=new DiaryMemory.Source<>();
+
     private List<Diary> selectedDiaries(Role author, int archive, boolean shared) {
         int limit = prefs.getInt("memoryCount", 5);
         if (limit <= 0) return new ArrayList<>();
-        List<Diary> entries = readDiaries(archId(archive));
+        List<Diary> entries=promptDiaries.read(prefs,archId(archive),Diary::from);
         if (entries.isEmpty()) return entries;
         List<JSONObject> publicLog = shared ? SceneAccess.view(log, presentIds(), "", true) : null;
         StoryDay.Clock publicClock = shared ? new StoryDay.Clock(log,presentIds(),"",
-                chatStore.story(archId(archive)).dateTimeline()) : null;
+                StoryBook.dates(prefs,archId(archive))) : null;
         PlotDiary plot = new PlotDiary(prefs,archId(archive),log,author.uid);
         return DiaryMemory.select(entries, limit, diary -> {
             // An old name alone cannot establish ownership after deletion and re-use.
@@ -1217,6 +1219,7 @@ public class MainActivity extends Activity {
         }
         java.util.Map<String,String> members=memberNames();
         for (JSONObject o : log.subList(from, end)) {
+            if (navigator.reattach(o)) continue;
             bubble(messageWho(o), SceneAccess.label(o,members),
                     o.optString("content", ""), true);
             bindMessage(o);
@@ -1618,7 +1621,7 @@ public class MainActivity extends Activity {
             final Role chosen = speaker;
             final int cursor = nextCursor;
             setSending(true);
-            JSONArray dates=chatStore.story(aid).dateTimeline();
+            JSONArray dates=StoryBook.dates(prefs,aid);
             int cutoff=alternate?ReplyChoices.player(log)+1:log.size();
             ((PagedChat) log).prepareTurn(viewers, target, dates,
                     alternate, historyWindow(), prefs.getBoolean(StoryRecall.ENABLED, false),
@@ -1626,8 +1629,7 @@ public class MainActivity extends Activity {
                 PlotStore.prepare(prefs,aid,true,copy);
                 PlotStore.replay(prefs,aid,copy,viewers,target,cutoff,dates,-1);
                 List<JSONObject> view = SceneAccess.relationshipView(copy, viewers, target);
-                for (int i = 0; i < names.size(); i++)
-                    GroupRelations.promptState(bases.get(i), view, names.get(i), ids.get(i), viewers, target, alternate);
+                GroupRelations.prepare(bases,view,names,ids,viewers,target);
             }, () -> {
                 if (isCurrent(generation, aid))
                     startTurn(chosen, turnCast, who, generation, aid, cursor, requestedSpeaker);
@@ -1711,7 +1713,7 @@ public class MainActivity extends Activity {
                          boolean streamPreview) {
         final TextView[] preview = {null};
         try {
-            String rawAnswer = flow.execute(text -> ui.post(() -> {
+            String rawAnswer = flow.execute(ChatFlow.previews(ui,text -> {
                 if (!streamPreview || !isCurrent(generation, aid)) return;
                 flow.checkpoint(false);
                 removeTyping();
@@ -1815,7 +1817,7 @@ public class MainActivity extends Activity {
         int every = prefs.getInt("diaryEvery", 6);
         List<Role> due = new ArrayList<>();
         JSONArray timeline = prefs.getBoolean("diaryOnDayChange",false) && diaryRequest==null
-                ? chatStore.story(archName()).dateTimeline() : null;
+                ? StoryBook.dates(prefs,archName()) : null;
         for (Role role : cast) {
             JSONObject source = log.get(ReplyChoices.player(log));
             if (role.muted || role.away || !SceneAccess.visible(source, java.util.Collections.singleton(role.uid), role.uid)) continue;
@@ -1836,7 +1838,7 @@ public class MainActivity extends Activity {
     }
 
     private List<DiaryBatch> diaryBatches(Role role, String aid, int total, int calls) throws Exception {
-        return DiaryBatch.plan(log, diaryAnchor(aid, role.name), total, diarySpan(), role.name, role.uid, calls, chatStore.story(aid).dateTimeline());
+        return DiaryBatch.plan(log, diaryAnchor(aid, role.name), total, diarySpan(), role.name, role.uid, calls, StoryBook.dates(prefs,aid));
     }
 
     private void startDiary(List<Role> roles, int interval) {

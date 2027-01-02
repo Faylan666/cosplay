@@ -35,6 +35,11 @@ public final class StoryBook {
 
     public JSONArray dateTimeline() { return timeline; }
 
+    /** Clock-only jobs need no parsed memory archive. */
+    public static JSONArray dates(SharedPreferences prefs,String id) {
+        return read(prefs,"timeline_"+id);
+    }
+
     /** Resolve against original indices, then rank memories using only visible chat. */
     public String datedContext(List<JSONObject> visible, boolean alternate, List<JSONObject> rows, int end,
                                Collection<String> viewers, String direct) {
@@ -107,7 +112,11 @@ public final class StoryBook {
     }
 
     JSONObject current() {
-        return WorldState.merge(timeline.optJSONObject(timeline.length() - 1), null);
+        return current(timeline);
+    }
+
+    static JSONObject current(JSONArray timeline) {
+        return WorldState.merge(timeline.optJSONObject(timeline.length() - 1),null);
     }
 
     void save() {

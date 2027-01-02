@@ -10,7 +10,7 @@ import org.json.*;
 public final class ModelProtocolTest {
     static void check(boolean ok,String label) { if (!ok) throw new AssertionError(label); }
     static volatile String path,method,auth,api,ver,header,body,reply;
-    static volatile int status=200;
+    static volatile int status=200,cycleRequests;
     static String root;
     static void handle(HttpExchange e) throws IOException {
         path=e.getRequestURI().toString();
@@ -23,6 +23,11 @@ public final class ModelProtocolTest {
         for (int len;(len=e.getRequestBody().read(buf))!=-1;) bytes.write(buf,0,len);
         body=bytes.toString("UTF-8");
         String value=path.contains("after_id=")?"{\"data\":[{\"id\":\"next\"}]}":reply;
+        if (path.startsWith("/cycle/")) {
+            cycleRequests++;
+            String cursor=path.contains("after_id=one") ? "two" : "one";
+            value="{\"has_more\":true,\"last_id\":\""+cursor+"\",\"data\":[{\"id\":\""+cursor+"\"}]}";
+        }
         if (status==302) e.getResponseHeaders().set("Location",root+"/wrong");
         byte[] data=value.getBytes(StandardCharsets.UTF_8);
         e.sendResponseHeaders(status,data.length);
@@ -81,6 +86,10 @@ public final class ModelProtocolTest {
                 failure(req::models,"authentication");
                 status=302;failure(req::models,"redirect");status=200;
                 reply="not-json";failure(req::models,"malformed");
+                reply="{\"data\":"+"[".repeat(1500)+"0"+"]".repeat(1500)+"}";
+                failure(req::models,"nested directory");
+                reply="{\"data\":[{\"id\":\"a\\u2028b\"},{\"id\":\"a\\u200bb\"},{\"id\":\"可用-1\"}]}";
+                check(req.models().equals(Collections.singletonList("可用-1")),"Unicode ID boundaries");
                 if (mode==ModelProtocol.OPENAI) continue;
                 boolean claude=mode==ModelProtocol.ANTHROPIC;
                 String part=claude?event("content_block_delta","{\"delta\":{\"type\":\"text_delta\",\"text\":\"答复\"}}")
@@ -99,6 +108,8 @@ public final class ModelProtocolTest {
                 failure(()->req.execute(stream,s->{}),"error");
                 req.cancel();failure(req::models,"cancel");
             }
+            ChatApi.Request cycle=new ChatApi.Request(root+"/cycle/v1","fixture",ModelProtocol.ANTHROPIC,"");
+            check(cycle.models().equals(Arrays.asList("one","two")) && cycleRequests==3,"pagination loop");
             check(ChatApi.endpoint("https://api.anthropic.com",ModelProtocol.ANTHROPIC,false).getPath().equals("/v1/messages"),"root");
             check(ChatApi.endpoint("https://api.openai.com/v1/chat/completions",ModelProtocol.RESPONSES,false).getPath().equals("/v1/responses"),"switch");
             for (String s:new String[]{"X-Api-Key: other","Authorization: Bearer other","Host: bad","X-A: a\nX-a: b","X-a: x\rX: b"})

@@ -456,4 +456,117 @@ public class ChatStoreTest {
             }
         }
     }
+
+    @Test public void persistedBodySearchMatchesOriginalAndExportIsExactlyOneRowPerMessage() throws Exception {
+        List<JSONObject> original=sample(434);
+        original.get(3).put("content","旧港口 🌙");
+        original.get(71).put("content","下雨了\n港口边的⚓").put("favorite",true);
+        original.get(179).put("content","港口").put("otherReplies",
+                new JSONArray().put(new JSONObject().put("content","隐藏分支")));
+        original.get(240).put("content","\"}],\"metadata\":{},\"messages\":[{\"content\":\"港口");
+        original.get(410).put("content","港口在尾页");
+        migrate("projection",original);
+        PagedChat log=new PagedChat();
+        store.load("projection",log);
+        PagedChat copy=log.snapshot();
+        SearchIndex index=log.search("我","",Collections.emptyMap());
+        SearchIndex.Matches hits=index.find(copy,"港口",null,false,null,index.revision());
+        assertEquals(5,hits.size);
+        int pos=0;
+        for (int i:new int[]{410,240,179,71,3}) {
+            assertEquals(i,hits.index(pos));
+            assertEquals(original.get(i).getString("content").indexOf("港口"),hits.offset(pos++));
+        }
+        assertEquals(1,log.pagesRead());
+        assertEquals(0,index.find(copy,"隐藏分支",null,false,null,index.revision()).size);
+        assertEquals(71,index.find(copy,"港口",null,true,null,index.revision()).index(0));
+        for (boolean gzip:new boolean[]{true,false}) {
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            store.export("projection",new JSONObject().put("messages",new JSONArray()),out,gzip,k->{});
+            JSONObject backup=new JSONObject(ArchiveFiles.read(new ByteArrayInputStream(out.toByteArray())));
+            assertEquals(1,backup.length());
+            assertEquals(new JSONArray(original).toString(),backup.getJSONArray("messages").toString());
+        }
+    }
+
+    @Test public void pageHintsSurviveReopeningAndRejectStaleOrDamagedData() throws Exception {
+        List<JSONObject> rows=sample(647);
+        rows.get(6).put("content","【第7天】下午3点，车站有风。").put("favorite",true);
+        rows.get(132).put("content","次日，出发。");
+        rows.get(523).put("content","未选中").put("otherReplies","隐藏版本");
+        migrate("directory",rows);
+        String token=prefs.getString("log_directory","");
+        helper().close(); // database open and cache initialization, with no live Java index
+        open();
+        PagedChat log=new PagedChat();
+        store.load("directory",log);
+        assertNotNull(log.summary(0));
+        assertEquals(1L<<6,log.summary(0).stars);
+        assertEquals(1L<<6,log.summary(0).headings);
+        assertEquals(1,log.pagesRead());
+        assertEquals(RoleState.turnCount(rows),RoleState.turnCount(log));
+        assertTrue(log.pagesRead()<=2); // last incomplete prefix
+        SearchIndex search=log.search("我","",Collections.emptyMap());
+        assertEquals(6,search.find(log,"车站",null,false,null,search.revision()).index(0));
+        assertEquals(0,search.find(log,"隐藏版本",null,false,null,search.revision()).size);
+
+        SQLiteDatabase db=helper().getWritableDatabase();
+        // Right length, bad checksum. Another page is completely absent.
+        db.execSQL("UPDATE page_hints_v1 SET data=zeroblob(length(data)) WHERE chat=? AND page=0",
+                new Object[]{token});
+        db.execSQL("DELETE FROM page_hints_v1 WHERE chat=? AND page=2",new Object[]{token});
+        store.load("directory",log);
+        assertNull(log.summary(0));
+        assertNull(log.summary(120));
+        PagedChat beforeEdit=log.snapshot();
+        List<String> viewers=Collections.singletonList("member");
+        assertEquals(new StoryDay.Clock(rows,viewers,"",null).at(rows.size()),
+                new StoryDay.Clock(beforeEdit,viewers,"",null).at(rows.size()));
+        assertNotNull(log.summary(0)); // repaired by the reader
+        JSONObject first=log.get(6);
+        first.put("content","【第22天】傍晚，到站。").remove("favorite");
+        store.update("directory",log,first);
+        rows.get(6).put("content","【第22天】傍晚，到站。").remove("favorite");
+        beforeEdit.flushHints(); // worker captured before edit cannot write stale facts
+        store.load("directory",log);
+        assertNull(log.summary(0));
+        assertEquals(new StoryDay.Clock(rows,viewers,"",null).at(rows.size()),
+                new StoryDay.Clock(log,viewers,"",null).at(rows.size()));
+        log.flushHints();
+        store.load("directory",log);
+        assertEquals(0L,log.summary(0).stars);
+        assertEquals(1L<<6,log.summary(0).headings);
+        assertEquals(0,log.search("我","",null).find(log,"车站",null,false,null,0).size);
+
+        // A completely unindexed archive from an earlier release still works.
+        db.execSQL("DELETE FROM page_hints_v1 WHERE chat=?",new Object[]{token});
+        store.load("directory",log);
+        assertNull(log.summary(60));
+        assertEquals(RoleState.turnCount(rows),RoleState.turnCount(log));
+        log.flushHints();
+        store.load("directory",log);
+        assertNotNull(log.summary(60));
+        store.clear("directory",prefs.edit().remove("log_directory"));
+        assertEquals(0,DatabaseUtils.longForQuery(db,
+                "SELECT COUNT(*) FROM page_hints_v1 WHERE chat=?",new String[]{token}));
+    }
+
+    @Test public void editedCountAndMissingBoundaryRowCannotBypassContinuityChecks() throws Exception {
+        migrate("gap",sample(1240));
+        assertEquals(1240,store.count("gap"));
+        assertEquals(1240,store.count("gap"));
+        String token=prefs.getString("log_gap","");
+        SQLiteDatabase db=helper().getWritableDatabase();
+        db.delete("lines","chat=? AND seq=600",new String[]{token});
+        assertEquals(1239,store.count("gap"));
+        try { store.read("gap"); fail("hole at block boundary"); } catch (JSONException expected) {}
+        try { store.load("gap",new PagedChat()); fail("stale cached count"); } catch (JSONException expected) {}
+        assertTrue(store.unreadable("gap"));
+        try {
+            store.export("gap",new JSONObject().put("messages",new JSONArray()),
+                    new ByteArrayOutputStream(),true,i->{});
+            fail("incomplete backup");
+        } catch (JSONException expected) {}
+        assertEquals(token,prefs.getString("log_gap",""));
+    }
 }

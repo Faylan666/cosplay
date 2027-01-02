@@ -62,6 +62,59 @@ public final class ChatStore {
 
     private static final class Database extends SQLiteOpenHelper {
         final java.util.concurrent.atomic.AtomicLong writes = new java.util.concurrent.atomic.AtomicLong();
+        private SQLiteDatabase connection;
+        private long revision, localWrites, externalWrites;
+        private final java.util.Map<String,Integer> counts=new java.util.HashMap<>();
+
+        // Only reuse a count for the same open database with no intervening
+        // writes. Also detect direct SQLite edits on this or another connection.
+        int count(String token) {
+            SQLiteDatabase db=getReadableDatabase();
+            long version=writes.get(), local, other;
+            try {
+                local=DatabaseUtils.longForQuery(db,"SELECT total_changes()",null);
+                other=DatabaseUtils.longForQuery(db,"PRAGMA data_version",null);
+            } catch (android.database.sqlite.SQLiteException unsupported) {
+                return countRows(db,token);
+            }
+            // Never hold the helper monitor while waiting for a connection.
+            // Another thread may need the helper to finish a write transaction.
+            synchronized (counts) {
+                if (db!=connection || local!=localWrites || other!=externalWrites || version!=revision) {
+                    counts.clear();
+                    localWrites=local;
+                    externalWrites=other;
+                    revision=version;
+                    connection=db;
+                }
+                Integer count=counts.get(token);
+                if (count!=null) return count;
+            }
+            int size=countRows(db,token);
+            synchronized (counts) {
+                if (db==connection && local==localWrites && other==externalWrites && version==revision) {
+                    if (counts.size()>=128) counts.clear();
+                    counts.put(token,size);
+                }
+            }
+            return size;
+        }
+
+        private int countRows(SQLiteDatabase db,String token) {
+            return (int)DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM lines WHERE chat=? AND part=0",
+                    new String[]{token});
+        }
+
+        private volatile boolean hasHints;
+
+        @Override public void onOpen(SQLiteDatabase db) {
+            hasHints=PageHints.initialize(db);
+        }
+
+        PageHints hints(String token) {
+            return hasHints ? new PageHints(this,writes,token) : null;
+        }
+
         Database(Context context) { super(context, "chat.db", null, 1); }
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE lines (chat TEXT, seq INTEGER, part INTEGER, data TEXT NOT NULL,"
@@ -101,9 +154,16 @@ public final class ChatStore {
         long last = DatabaseUtils.longForQuery(database.getReadableDatabase(),
                 "SELECT MAX(seq) FROM lines WHERE chat=?", new String[]{raw});
         if (size <= 0 || last != size - 1) throw new JSONException("聊天记录不连续");
-        PagedChat snapshot = new PagedChat();
-        snapshot.open(size, (from, to) -> rows(raw, from, to), null);
-        ArchiveFiles.write(out, metadata, gzip, progress, snapshot);
+        ArchiveFiles.write(out, metadata, gzip, progress, (writer, notify) -> {
+            try {
+                scan(raw,0,size,(index,text) -> {
+                    if ((index & 255)==0) notify.update(index);
+                    if (index>0) writer.write(',');
+                    // Verify the entire row before including it in the backup.
+                    writer.write(StoredMessage.checked(text));
+                });
+            } catch (JSONException invalid) { throw new java.io.IOException(invalid); }
+        });
         if (version != database.writes.get() || !raw.equals(prefs.getString(key, "")))
             throw new JSONException("备份期间聊天记录有变化，请重试");
     }
@@ -111,8 +171,7 @@ public final class ChatStore {
     public int count(String id) throws JSONException {
         String raw = prefs.getString(prefix + id, "");
         if (!raw.startsWith(PREFIX)) return raw.isEmpty() ? 0 : new JSONArray(raw).length();
-        return (int)DatabaseUtils.longForQuery(database.getReadableDatabase(),
-                "SELECT COUNT(*) FROM lines WHERE chat=? AND part=0", new String[]{raw});
+        return database.count(raw);
     }
 
     // Loading is explicit, so a broken database can never silently turn into an empty save.
@@ -126,7 +185,8 @@ public final class ChatStore {
             long end = DatabaseUtils.longForQuery(database.getReadableDatabase(),
                     "SELECT MAX(seq) FROM lines WHERE chat=?", new String[]{raw});
             if (size <= 0 || end != size - 1) throw new JSONException("聊天记录不连续");
-            ((PagedChat)log).open(size, (from, to) -> rows(raw, from, to), () -> failed = id);
+            ((PagedChat)log).open(size, reader(raw), () -> failed = id);
+            ((PagedChat)log).hints(database.hints(raw));
         } else {
             JSONArray rows = read(id);
             for (int i = 0; i < rows.length(); i++) log.add(rows.getJSONObject(i));
@@ -137,8 +197,10 @@ public final class ChatStore {
     }
 
     private void attach(List<JSONObject> log, String token, String id) {
-        if (log instanceof PagedChat)
-            ((PagedChat)log).persisted((from, to) -> rows(token, from, to), () -> failed = id);
+        if (log instanceof PagedChat) {
+            ((PagedChat)log).persisted(reader(token), () -> failed = id);
+            ((PagedChat)log).hints(database.hints(token));
+        }
     }
 
     private void schedule(String id, String raw, List<JSONObject> log) {
@@ -153,12 +215,7 @@ public final class ChatStore {
                 JSONArray source = ArchiveBackup.storedArray(raw);
                 replace(token, 0, source.length(), source::getJSONObject, true);
                 int length = source.length();
-                for (int start = 0; start < length; start += PagedChat.PAGE) {
-                    JSONArray check = rows(token, start, Math.min(length, start + PagedChat.PAGE));
-                    for (int i = 0; i < check.length(); i++)
-                        if (!source.getJSONObject(start + i).toString().equals(check.getJSONObject(i).toString()))
-                            throw new JSONException("聊天迁移校验失败");
-                }
+                verify(token, source, null);
                 main.post(() -> {
                     // A switched activity may have reused the same list for another archive.
                     if (raw.equals(prefs.getString(key, null))) {
@@ -186,8 +243,19 @@ public final class ChatStore {
             if (messages instanceof PagedChat) ((PagedChat)messages).changed(index);
             return;
         }
+        boolean favoriteOnly=false;
+        if (messages instanceof PagedChat) {
+            // Decide using the committed row, not a UI hint. A caller may edit
+            // content, visibility and the favorite flag in one operation.
+            JSONObject old=rows(token,index,index+1).getJSONObject(0);
+            old.put("favorite",message.opt("favorite"));
+            favoriteOnly=old.toString().equals(message.toString());
+        }
         replace(token, index, index + 1, messages::get, false);
-        if (messages instanceof PagedChat) ((PagedChat)messages).changed(index);
+        if (messages instanceof PagedChat) {
+            ((PagedChat)messages).changed(index,favoriteOnly);
+            ((PagedChat)messages).hints(database.hints(token));
+        }
     }
 
     public void save(String id, List<JSONObject> messages, boolean tail) throws JSONException {
@@ -286,13 +354,7 @@ public final class ChatStore {
                 }
                 return messages.getJSONObject(i);
             }, true);
-            for (int i = 0; i < messages.length(); i += PagedChat.PAGE) {
-                progress.update(messages.length() + i);
-                JSONArray page = rows(token, i, Math.min(i + PagedChat.PAGE, messages.length()));
-                for (int j = 0; j < page.length(); j++)
-                    if (!messages.getJSONObject(i+j).toString().equals(page.getJSONObject(j).toString()))
-                        throw new JSONException("存档校验失败");
-            }
+            verify(token, messages, progress);
             complete = true;
             return token;
         } finally {
@@ -301,11 +363,32 @@ public final class ChatStore {
     }
 
     void discard(String token) {
-        try { database.getWritableDatabase().delete("lines", "chat=?", new String[]{token}); }
+        try {
+            SQLiteDatabase db=database.getWritableDatabase();
+            db.beginTransaction();
+            try {
+                db.delete("lines","chat=?",new String[]{token});
+                database.writes.incrementAndGet();
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
         catch (RuntimeException ignored) { /* Never erase the authoritative preference. */ }
     }
 
     private interface Source { JSONObject at(int index) throws JSONException; }
+
+    // 32 pieces per step stays well below older SQLite parameter limits.
+    // Use one numbered slot for the shared archive token.
+    private static final int BATCH=32;
+    private static final String INSERT="INSERT INTO lines(chat,seq,part,data) VALUES";
+    private static String blockInsert() {
+        StringBuilder sql=new StringBuilder(INSERT);
+        for (int i=0;i<BATCH;i++) {
+            if (i>0) sql.append(',');
+            sql.append("(?1,?,?,?)");
+        }
+        return sql.toString();
+    }
 
     private void replace(String token, int from, int end, Source items, boolean throughEnd) throws JSONException {
         replace(token, from, end, items, throughEnd, false);
@@ -315,26 +398,39 @@ public final class ChatStore {
                          boolean paged) throws JSONException {
         SQLiteDatabase db = database.getWritableDatabase();
         db.beginTransaction();
-        try (SQLiteStatement add = db.compileStatement("INSERT INTO lines(chat,seq,part,data) VALUES(?,?,?,?)")) {
+        try (SQLiteStatement add=db.compileStatement(INSERT+"(?,?,?,?)");
+             SQLiteStatement block=!paged && end-from>=BATCH ? db.compileStatement(blockInsert()) : null) {
             int removed = db.delete("lines", throughEnd ? "chat=? AND seq>=?" : "chat=? AND seq=?",
                     new String[]{token, String.valueOf(paged ? end : from)});
             if (!throughEnd && removed == 0) throw new JSONException("原消息不存在");
-            add.bindString(1, token);
+            add.bindString(1,token);
+            if (block!=null) block.bindString(1,token);
+            int buffered=0;
             for (int i = from; i < end; i++) {
                 String json = items.at(i).toString();
                 if (json == null) throw new JSONException("消息格式无效");
                 // An older page can be the source of a retry. Read it before replacing it.
                 if (paged) db.delete("lines", "chat=? AND seq=?", new String[]{token, String.valueOf(i)});
-                add.bindLong(2, i);
+                // Reserve a block only when at least that many whole rows
+                // remain. Additional fragments can finish a block early.
+                boolean batch=block!=null && (buffered>0 || end-i>=BATCH);
                 for (int pos = 0, part = 0; pos < json.length(); part++) {
                     int next = Math.min(json.length(), pos + PART);
                     if (next < json.length() && Character.isLowSurrogate(json.charAt(next))) next--;
-                    add.bindLong(3, part);
-                    add.bindString(4, json.substring(pos, next));
-                    add.executeInsert();
+                    SQLiteStatement write=batch ? block : add;
+                    int slot=2+buffered*3;
+                    write.bindLong(slot,i);
+                    write.bindLong(slot+1,part);
+                    write.bindString(slot+2,json.substring(pos,next));
+                    if (!batch || ++buffered==BATCH) {
+                        write.executeInsert();
+                        buffered=0;
+                        batch=false;
+                    }
                     pos = next;
                 }
             }
+            if (buffered!=0) throw new JSONException("消息片段不完整");
             database.writes.incrementAndGet();
             db.setTransactionSuccessful();
         } finally {
@@ -343,31 +439,89 @@ public final class ChatStore {
     }
 
     private JSONArray rows(String token) throws JSONException {
-        return rows(token, 0, Integer.MAX_VALUE);
+        long last=DatabaseUtils.longForQuery(database.getReadableDatabase(),
+                "SELECT MAX(seq) FROM lines WHERE chat=?", new String[]{token});
+        if (last<0 || last>=Integer.MAX_VALUE) throw new JSONException("聊天记录序号无效");
+        return rows(token,0,(int)last+1);
+    }
+
+    private interface StoredRow {
+        void accept(int index,String json) throws JSONException, java.io.IOException;
+    }
+
+    // One cursor per block for sequential transfers. Limit the range so a new
+    // CursorWindow never has to walk from the beginning of a long archive.
+    private void scan(String token,int from,int end,StoredRow consumer) throws JSONException, java.io.IOException {
+        SQLiteDatabase db=database.getReadableDatabase();
+        int index=from;
+        while (index<end) {
+            int limit=index+Math.min(600,end-index);
+            String single=null;
+            StringBuilder multi=null;
+            int part=0;
+            try (Cursor cur=db.rawQuery(
+                    "SELECT seq,part,data FROM lines WHERE chat=? AND seq>=? AND seq<? ORDER BY seq,part",
+                    new String[]{token,String.valueOf(index),String.valueOf(limit)})) {
+                while (cur.moveToNext()) {
+                    int piece=cur.getInt(1);
+                    if (piece==0 && single!=null) {
+                        consumer.accept(index++,multi==null ? single : multi.toString());
+                        part=0;
+                        multi=null;
+                    }
+                    if (cur.getInt(0)!=index || piece!=part++) throw new JSONException("聊天记录不连续");
+                    String value=cur.getString(2);
+                    if (value==null || value.length()==0) throw new JSONException("消息片段无效");
+                    if (piece==0) single=value;
+                    else {
+                        if (multi==null) multi=new StringBuilder(single);
+                        multi.append(value);
+                    }
+                }
+            }
+            if (single!=null) consumer.accept(index++,multi==null ? single : multi.toString());
+            if (index==limit) continue;
+            throw new JSONException(index==from ? "聊天数据库没有对应记录" : "聊天页不完整");
+        }
+        if (from==index) throw new JSONException("聊天数据库没有对应记录");
+    }
+
+    // Compare the exact stored bytes after assembling every part. Re-parsing
+    // and then normalizing each row could conceal a change during migration.
+    private void verify(String token,JSONArray messages,ArchiveFiles.Progress progress) throws JSONException {
+        int size=messages.length();
+        if (size==0) return;
+        PageHints hints=database.hints(token);
+        java.util.Map<Integer,HistoryPages.Summary> pages=new java.util.HashMap<>();
+        try {
+            scan(token,0,size,(i,text)->{
+                if (progress!=null && i%PagedChat.PAGE==0) progress.update(size+i);
+                if (!text.equals(messages.getJSONObject(i).toString())) throw new JSONException("存档校验失败");
+                if (hints!=null && (i+1)%PagedChat.PAGE==0 && pages.size()<HistoryPages.MAX_PAGES)
+                    pages.put(i/PagedChat.PAGE,new HistoryPages.Summary(messages,i+1-PagedChat.PAGE));
+            });
+            if (hints!=null) hints.save(pages);
+        } catch (java.io.IOException cancelled) { throw new JSONException("已取消"); }
+    }
+
+    private PagedChat.Reader reader(String token) {
+        return new PagedChat.BodyReader() {
+            public JSONArray read(int start,int end) throws JSONException {
+                return rows(token,start,end);
+            }
+            public String[] bodies(int start,int end) throws JSONException {
+                String[] result=new String[end-start];
+                try { scan(token,start,end,(index,text)->result[index-start]=StoredMessage.body(text)); }
+                catch (java.io.IOException impossible) { throw new AssertionError(impossible); }
+                return result;
+            }
+        };
     }
 
     private JSONArray rows(String token, int from, int end) throws JSONException {
-        JSONArray result = new JSONArray();
-        StringBuilder text = new StringBuilder();
-        int part = 0;
-        try (Cursor cur = database.getReadableDatabase().rawQuery(
-                "SELECT seq,part,data FROM lines WHERE chat=? AND seq>=? AND seq<? ORDER BY seq,part",
-                new String[]{token, String.valueOf(from), String.valueOf(end)})) {
-            while (cur.moveToNext()) {
-                if (cur.getInt(1) == 0 && text.length() > 0) {
-                    result.put(new JSONObject(text.toString()));
-                    text.setLength(0);
-                    part = 0;
-                }
-                if (cur.getInt(0) != from + result.length() || cur.getInt(1) != part++)
-                    throw new JSONException("聊天记录不连续");
-                text.append(cur.getString(2));
-            }
-        }
-        if (text.length() == 0) throw new JSONException("聊天数据库没有对应记录");
-        result.put(new JSONObject(text.toString()));
-        if (end != Integer.MAX_VALUE && result.length() != end - from)
-            throw new JSONException("聊天页不完整");
+        JSONArray result=new JSONArray();
+        try { scan(token,from,end,(i,text)->result.put(new JSONObject(text))); }
+        catch (java.io.IOException impossible) { throw new AssertionError(impossible); }
         return result;
     }
 }

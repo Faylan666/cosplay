@@ -23,7 +23,13 @@ Open 设置 → 聊天参数与上下文 to adjust temperature (default 0.8), ma
 
 Enable request previews to inspect the conversation and memories before sending. Cancelling keeps your input. Tap a long message to expand it. Streaming speed is optional. After a stream interruption, continue or try again. Copy any unfinished text you want to keep before closing the dialog.
 
-## New in cos 8.3 and coss 7.3
+## New in cos 8.3.1 and coss 7.3.1
+
+Search opens on recent messages and loads excerpts as you scroll. Long chats reuse earlier work when you switch between the group and a private conversation, star a message or switch replies. Each view still checks who was present and which messages they can see.
+
+The first read of an older conversation can take longer while the app builds a local index. The index stays out of backups. If previews queue up during streaming, the app shows the latest text and keeps the full reply when generation ends. Model search ignores case and preserves the original ID you select. [Benchmarks and limitations in Chinese](docs/PERFORMANCE-8.3.1.md).
+
+## Character plans in cos 8.3 and coss 7.3
 
 Open 剧情簿 → 角色计划 to record goals, wishes, priorities, obstacles and appointments. Preview due items and scheduling conflicts before advancing the story clock. Outcomes stay unknown until you record them.
 
@@ -43,7 +49,7 @@ A local checkpoint can recover an unfinished visible stream in its original chat
 
 ## Story journal
 
-You can install the matching APK directly over the published cos 8.2 or coss 7.2. Export a backup first and leave the old app installed.
+You can install the matching APK directly over the published cos 8.3 or coss 7.3. Export a backup first and leave the old app installed.
 
 Open 剧情簿 beside the story clock or from 日记. Long-press a message and choose 记入剧情簿 to link a clue, promise, item or story arc to its source. Review local suggestions with 从聊天整理. Track handoffs, set a weather change to start when a task is finished, or preview a jump to the next appointment. A deadline never decides the outcome for you.
 

@@ -20,21 +20,22 @@ final class MemoryRules {
     private static final Pattern PROMISE = Pattern.compile("约好|答应|下次|明天|说定|约定|承诺|记得要");
     private static final Pattern SENSITIVE = Pattern.compile("密码|验证码|密钥|身份证|银行卡|sk-|https?://", Pattern.CASE_INSENSITIVE);
     private static final Pattern SENTENCE = Pattern.compile("[^。！？!?；;\\n]+[。！？!?；;]?");
-    private static final Pattern[] TOPICS = {
-            Pattern.compile("吃|喝|点餐|点菜|菜单|食物|餐厅|饭|口味|过敏|忌口|香菜|茶|咖啡|加糖|加冰"),
-            Pattern.compile("生日|礼物|纪念日|庆祝"),
-            Pattern.compile("称呼|怎么叫|名字|叫我|我叫|昵称|外号"),
-            Pattern.compile("约好|答应|说定|约定|承诺|下次|说好|之前说")
-    };
+    private static final LiteralGroups TOPICS=new LiteralGroups(
+            "吃|喝|点餐|点菜|菜单|食物|餐厅|饭|口味|过敏|忌口|香菜|茶|咖啡|加糖|加冰",
+            "生日|礼物|纪念日|庆祝",
+            "称呼|怎么叫|名字|叫我|我叫|昵称|外号",
+            "约好|答应|说定|约定|承诺|下次|说好|之前说");
     static final String[] TOPIC_NAMES = {"饮食", "生日与纪念日", "姓名与称呼", "约定"};
 
-    static int topics(String text) {
-        int bits = 0;
-        for (int i = 0; i < TOPICS.length; i++) if (TOPICS[i].matcher(text).find()) bits |= 1 << i;
-        return bits;
-    }
+    static int topics(String text) { return TOPICS.find(text); }
 
-    static boolean sensitive(String text) { return SENSITIVE.matcher(text).find(); }
+    static boolean sensitive(String text) {
+        // All URL/key spellings require a literal colon or hyphen. Preserve
+        // the provider-key case folding of the platform regular expression.
+        if (text.indexOf(':')>=0 || text.indexOf('-')>=0) return SENSITIVE.matcher(text).find();
+        return text.contains("密码") || text.contains("验证码") || text.contains("密钥")
+                || text.contains("身份证") || text.contains("银行卡");
+    }
 
     static String clue(String text) {
         if (text.isEmpty() || sensitive(text) || INDIRECT.matcher(text).find()) return "";
