@@ -3,6 +3,8 @@ package com.cos.common;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.*;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
@@ -140,6 +142,11 @@ public final class ChatSearch {
     private int selection, revision;
     private Future<?> task;
     private final SearchIndex index;
+    private final Handler mainThread = new Handler(Looper.getMainLooper());
+    // Only the single search worker reads this snapshot. A new executor or
+    // archive revision must start with its own tail and three-page cache.
+    private PagedChat source;
+    private int sourceVersion;
 
     public static AlertDialog show(ChatControls.Dialogs dialogs, List<JSONObject> messages, String playerName,
                             String mainName, Map<String,String> members, boolean favoritesOnly, Jump jump) {
@@ -207,12 +214,17 @@ public final class ChatSearch {
         dialog.setOnDismissListener(d -> {
             revision++;
             worker.shutdownNow();
+            source=null;
         });
         list.setOnItemClickListener((parent, view, position, id) -> {
             Hit hit = adapter.getItem(position);
             if (hit==null) { refresh(); return; }
+            // A prefetched preview belongs to the snapshot. Navigation needs
+            // the live object's identity, including rows already on screen.
+            JSONObject target=paged==null ? hit.row.message : paged.get(hit.row.number-1);
+            if (paged!=null && paged.broken()) return;
             dialog.dismiss();
-            jump.open(hit.row.message, hit.offset, hit.length);
+            jump.open(target, hit.offset, hit.length);
         });
         speaker.setOnClickListener(v -> {
             if (paged!=null && options.length==1) refresh(true);
@@ -258,22 +270,34 @@ public final class ChatSearch {
         // The unfiltered list is a reverse range. Bind excerpts only for
         // actual ListView cells, without launching a full-database search.
         if (paged!=null && keyword.isEmpty() && name==null && !starred && !choose) {
-            display(lazy(null,chatVersion),0);
+            display(lazy(null,chatVersion,null),0);
             return;
         }
         adapter.show(Collections.emptyList());
         status.setText(choose?"正在读取发言者…":"正在查找…");
-        PagedChat snapshot=paged==null ? null : paged.snapshot();
+        if (paged!=null && (source==null || sourceVersion!=chatVersion)) {
+            source=paged.snapshot();
+            sourceVersion=chatVersion;
+        }
+        PagedChat snapshot=source;
         if (choose) speaker.setEnabled(false);
         int epoch=index==null ? 0 : index.revision();
         task=worker.submit(() -> {
             try {
+                if (snapshot!=null && snapshot.broken()) throw new IllegalStateException("聊天读取失败");
                 Set<String> names=new LinkedHashSet<>();
                 names.add("全部发言");
                 List<Hit> local=snapshot==null ? find(rows,keyword,name,starred) : null;
                 SearchIndex.Matches hits=snapshot==null ? null :
                         index.find(snapshot,keyword,name,starred,choose || name!=null ? names : null,epoch);
-                if (!Thread.currentThread().isInterrupted()) query.post(() -> {
+                Hit[] first=hits==null ? null : new Hit[Math.min(12,hits.size)];
+                if (first!=null) for (int i=0;i<first.length;i++) {
+                    if (Thread.currentThread().isInterrupted()) return;
+                    first[i]=new Hit(index.row(snapshot,hits.index(i)),hits.offset(i),hits.length(i));
+                }
+                // View.post can lose a background callback before attachment
+                // on older Android. The dialog revision guards this main post.
+                if (!Thread.currentThread().isInterrupted()) mainThread.post(() -> {
                     if (revision!=version) return;
                     if (paged!=null && (chatVersion!=paged.revision() || !paged.owns(index))) {
                         refresh(choose);
@@ -289,12 +313,14 @@ public final class ChatSearch {
                             return;
                         }
                     }
-                    display(snapshot==null ? local : lazy(hits,chatVersion),keyword.length());
+                    display(snapshot==null ? local : lazy(hits,chatVersion,first),keyword.length());
                     if (choose) chooseSpeaker();
                 });
             } catch (IllegalStateException unavailable) {
-                query.post(() -> {
+                mainThread.post(() -> {
+                    if (source==snapshot) source=null;
                     if (revision==version) {
+                        if (paged!=null && !paged.owns(index)) { dialog.dismiss(); return; }
                         speaker.setEnabled(true);
                         status.setText("读取聊天失败，请重新打开存档");
                     }
@@ -303,12 +329,13 @@ public final class ChatSearch {
         });
     }
 
-    private List<Hit> lazy(SearchIndex.Matches matches,int chatVersion) {
+    private List<Hit> lazy(SearchIndex.Matches matches,int chatVersion,Hit[] first) {
         int count=matches==null ? paged.size() : matches.size;
         return new AbstractList<Hit>() {
             @Override public int size() { return count; }
             @Override public Hit get(int position) {
                 if (!paged.owns(index) || chatVersion!=paged.revision() || position<0 || position>=count) return null;
+                if (first!=null && position<first.length) return first[position];
                 int number=matches==null ? count-1-position : matches.index(position);
                 Row row=index.row(paged,number);
                 if (paged.broken()) return null;

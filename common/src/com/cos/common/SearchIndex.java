@@ -25,20 +25,28 @@ final class SearchIndex {
     }
 
     static final class Terms {
+        // Keep CJK pairs separate from ASCII trigrams. A run of page
+        // numbers must not make a rare pair look present on every page.
+        private static final int CJK=4096, ASCII=2048;
+        static final int BYTES=(CJK+ASCII)/8;
         final BitSet bits;
         boolean complexCase;
 
-        Terms() { this(new BitSet(4096),false); }
+        Terms() { this(new BitSet(CJK+ASCII),false); }
         Terms(BitSet bits,boolean complex) { this.bits=bits; complexCase=complex; }
 
         private static int ascii(char c) { return c>='A' && c<='Z' ? c+32 : c; }
 
+        // Check individual Han characters as well as adjacent pairs. This
+        // also handles the first character typed and mixed-language queries.
+        private static boolean han(char c) { return c>=0x3400 && c<=0x9fff; }
+
         private static int key(String text,int i) {
             char a=text.charAt(i-1), b=text.charAt(i);
-            if (a>=0x3400 && a<=0x9fff && b>=0x3400 && b<=0x9fff)
-                return (a*257+b)&4095;
+            if (han(a) && han(b))
+                return (a*257+b)&(CJK-1);
             if (i<2 || a>127 || b>127 || text.charAt(i-2)>127) return -1;
-            return (ascii(text.charAt(i-2))*961+ascii(a)*31+ascii(b))&4095;
+            return CJK+((ascii(text.charAt(i-2))*961+ascii(a)*31+ascii(b))&(ASCII-1));
         }
 
         void add(String body) {
@@ -46,7 +54,8 @@ final class SearchIndex {
                 char c=body.charAt(i);
                 // ICU may fold non-ASCII characters into ASCII. Only prune
                 // ASCII trigrams when the page cannot have such a mapping.
-                if (c>127 && !(c>=0x3400 && c<=0x9fff || c>=0x3000 && c<=0x303f
+                if (han(c)) bits.set(c&(CJK-1));
+                else if (c>127 && !(c>=0x3000 && c<=0x303f
                         || c>=0xff01 && c<=0xff0f || c>=0xff1a && c<=0xff20
                         || Character.isSurrogate(c))) complexCase=true;
                 if (i==0) continue;
@@ -56,8 +65,10 @@ final class SearchIndex {
         }
 
         boolean possible(String query) {
-            for (int i=1;i<query.length();i++) {
-                if (complexCase && query.charAt(i)<128) continue;
+            for (int i=0;i<query.length();i++) {
+                char c=query.charAt(i);
+                if (han(c) && !bits.get(c&(CJK-1))) return false;
+                if (i==0 || complexCase && c<128) continue;
                 int k=key(query,i);
                 if (k>=0 && !bits.get(k)) return false;
             }

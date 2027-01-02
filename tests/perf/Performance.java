@@ -234,6 +234,12 @@ public final class Performance {
         s.results(n);
         time("latinQuery",i->s.query(i%2==0?"flight-needle":"NEEDLE",1));
         time("chineseQuery",i->s.query(i%2==0?"蓝鲸":"鲸航线",1));
+        // Different terms for every iteration in the default and published
+        // runs. Include the first character typed into a Chinese IME.
+        String[] phrases={"收到","蓝鲸航","航线","船票","天收","的船","今天收","到蓝","线的","鲸航","天收到","航线的"};
+        String[] first={"蓝","鲸","航","票","船","收","今","线"};
+        time("chineseFresh",i->s.query(phrases[i%phrases.length],1));
+        time("chineseSingle",i->s.query(first[i%first.length],1));
         time("favorites",i->{
             s.input.setText("");
             s.favorite.setChecked(true);

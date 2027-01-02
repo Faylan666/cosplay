@@ -12,7 +12,7 @@ final class PageHints implements HistoryPages.Storage {
     private static final String TABLE="page_hints_v1";
     // Version the layout AND the heading/term rules. Bind every checksum to its archive and page.
     private static final int HEADER=8+4+5*8+1;
-    private static final int WIDTH=HEADER+512+4;
+    private static final int WIDTH=HEADER+SearchIndex.Terms.BYTES+4;
     private final SQLiteOpenHelper helper;
     private final AtomicLong writes;
     private final long revision;

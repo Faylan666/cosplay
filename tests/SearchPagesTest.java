@@ -6,7 +6,7 @@ import org.json.*;
 /** Differential tests for the short-chat scanner and the paged, cancellable scanner. */
 public final class SearchPagesTest {
     private static final Map<String,String> MEMBERS=Collections.singletonMap("a","阿白");
-    private static final String[] QUERIES={"","车站","车站里","🚗","A.B","a.*b","abc","key","SUS",
+    private static final String[] QUERIES={"","车","站","飞","蓝","㐀","㐁","车站","车站里","🚗","A.B","a.*b","abc","key","SUS",
             "ß","ſ","Σ","i̇","ä","İ","Ｋ","飞行记录","未选版本","第 17","\n","FoObar","Key","ıİi","\u3400\u3401"};
     private static void equal(Object want,Object got,String where) {
         if (!Objects.equals(want,got)) throw new AssertionError(where+" expected="+want+" actual="+got);
@@ -37,6 +37,15 @@ public final class SearchPagesTest {
             }
     }
     public static void main(String[] args) throws Exception {
+        // These collide if the two alphabets share a 12-bit hash space.
+        SearchIndex.Terms digits=new SearchIndex.Terms();
+        for (int i=0;i<10000;i++) digits.add(" " + i);
+        equal(false,digits.possible("蓝鲸"),"ASCII should never set CJK bits");
+        equal(true,digits.possible("159"),"trigrams remain searchable");
+        digits.add("纸上有一只蓝鲸");
+        equal(true,digits.possible("蓝鲸"),"CJK remains searchable");
+        equal(true,digits.possible("鲸"),"first character");
+        equal(false,digits.possible("雪"),"unrelated first character");
         String[] samples={"🚗车站里的阿白\nA.B abc","FoObAr🚗㐀㐁","新 Key Iıİi ſuſ","A.*B","ä Σ ß","飞行记录","KEY ABC"};
         List<JSONObject> rows=new ArrayList<>();
         for (int i=0;i<517;i++) {
